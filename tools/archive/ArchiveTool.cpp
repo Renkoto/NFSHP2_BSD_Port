@@ -33,6 +33,9 @@
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#else
+#include <cerrno>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -461,7 +464,10 @@ void RenameNoReplace(const fs::path& source,const fs::path& destination)
     const long result=syscall(SYS_renameat2,AT_FDCWD,source.c_str(),AT_FDCWD,destination.c_str(),1u);
     Require(result==0,"Could not publish output without replacing existing data: "+std::string(std::strerror(errno)));
 #else
-    throw Failure("Atomic no-replace publication is supported on Windows and Linux only");
+    // link() fails with EEXIST instead of replacing the destination.
+    Require(link(source.c_str(),destination.c_str())==0,
+        "Could not publish output without replacing existing data: "+std::string(std::strerror(errno)));
+    Require(unlink(source.c_str())==0,"Could not remove the staged output: "+std::string(std::strerror(errno)));
 #endif
 }
 std::string UnresolvedPayloadKind(std::ifstream& input,const Entry& entry)
