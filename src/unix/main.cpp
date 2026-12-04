@@ -348,7 +348,9 @@ public:
     {
         const auto result=audio_.Open(sound);char detail[160]{};
         std::snprintf(detail,sizeof(detail),"operation=open result=%d route=%s",static_cast<int>(result),
-#ifdef HP2_AUDIO_SNDIO
+#ifdef HP2_AUDIO_OPENAL
+            "openal"
+#elif defined(HP2_AUDIO_SNDIO)
             "sndio"
 #else
             "null"

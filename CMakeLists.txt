@@ -349,25 +349,34 @@ if(WIN32 AND HP2_ENABLE_VULKAN)
         COMMENT "Copying the native SDL2 controller runtime")
 endif()
 
-# SDL2 + Vulkan host for Unix-like systems (FreeBSD, Linux). Audio uses sndio.
+# SDL2 + Vulkan host for Unix-like systems (FreeBSD, Linux). Audio uses OpenAL
+# by default; sndio remains available for hosts that prefer it.
 if(UNIX AND NOT APPLE AND HP2_ENABLE_VULKAN)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
     find_package(Threads REQUIRED)
+    find_library(HP2_OPENAL_LIBRARY NAMES openal OpenAL)
+    find_path(HP2_OPENAL_INCLUDE_DIR AL/al.h AL/alc.h)
     find_library(HP2_SNDIO_LIBRARY sndio)
     find_path(HP2_SNDIO_INCLUDE_DIR sndio.h)
-    cmake_dependent_option(HP2_AUDIO_SNDIO "Play audio through sndio" ON
+    cmake_dependent_option(HP2_AUDIO_OPENAL "Play audio through OpenAL" ON
+        "HP2_OPENAL_LIBRARY;HP2_OPENAL_INCLUDE_DIR" OFF)
+    cmake_dependent_option(HP2_AUDIO_SNDIO "Play audio through sndio" OFF
         "HP2_SNDIO_LIBRARY;HP2_SNDIO_INCLUDE_DIR" OFF)
     add_executable(NFSHP2 src/unix/main.cpp src/unix/audio.cpp src/unix/input.cpp)
     target_link_libraries(NFSHP2 PRIVATE "$<LINK_GROUP:RESCAN,NFSHP2Engine,NFSHP2Core>"
         PkgConfig::SDL2 Threads::Threads)
     target_compile_options(NFSHP2 PRIVATE -Wall -Wextra)
-    if(HP2_AUDIO_SNDIO)
+    if(HP2_AUDIO_OPENAL)
+        target_compile_definitions(NFSHP2 PRIVATE HP2_AUDIO_OPENAL=1)
+        target_include_directories(NFSHP2 PRIVATE "${HP2_OPENAL_INCLUDE_DIR}")
+        target_link_libraries(NFSHP2 PRIVATE "${HP2_OPENAL_LIBRARY}")
+    elseif(HP2_AUDIO_SNDIO)
         target_compile_definitions(NFSHP2 PRIVATE HP2_AUDIO_SNDIO=1)
         target_include_directories(NFSHP2 PRIVATE "${HP2_SNDIO_INCLUDE_DIR}")
         target_link_libraries(NFSHP2 PRIVATE "${HP2_SNDIO_LIBRARY}")
     else()
-        message(WARNING "sndio not found or disabled: audio output will be silent")
+        message(WARNING "No audio backend found or enabled: audio output will be silent")
     endif()
     install(TARGETS NFSHP2 RUNTIME DESTINATION bin)
 endif()

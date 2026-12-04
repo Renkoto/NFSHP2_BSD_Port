@@ -3,6 +3,10 @@
 
 #include "bsound/include/NativeEnvelope.hpp"
 
+#ifdef HP2_AUDIO_OPENAL
+#include <AL/alc.h>
+#include <AL/al.h>
+#endif
 #ifdef HP2_AUDIO_SNDIO
 #include <poll.h>
 #include <sndio.h>
@@ -149,7 +153,112 @@ public:
     virtual std::size_t Write(const void* data,std::size_t bytes)=0;
 };
 
-#if defined(HP2_AUDIO_SNDIO)
+#ifdef HP2_AUDIO_OPENAL
+class OpenALSink final : public Sink {
+public:
+    static constexpr int numBuffers = 4;
+    static constexpr std::size_t bufferBytes = framesPerBuffer * 2 * sizeof(int16_t);
+
+    static void checkAlError(ALCdevice* dev, const char* op)
+    {
+        ALenum err = alGetError();
+        if (err != AL_NO_ERROR) {
+            char detail[128]{};
+            std::snprintf(detail, sizeof(detail), "OpenAL error 0x%x after %s", static_cast<unsigned>(err), op);
+            throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE, detail};
+        }
+        ALCenum alerr = alcGetError(dev);
+        if (alerr != ALC_NO_ERROR) {
+            char detail[128]{};
+            std::snprintf(detail, sizeof(detail), "OpenAL device error 0x%x after %s", static_cast<unsigned>(alerr), op);
+            throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE, detail};
+        }
+    }
+
+    OpenALSink()
+    {
+        device_ = alcOpenDevice(nullptr);
+        if (!device_) throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE, "alcOpenDevice failed; is OpenAL available?"};
+        context_ = alcCreateContext(device_, nullptr);
+        if (!context_) {
+            if (device_) alcCloseDevice(device_);
+            device_ = nullptr;
+            throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE, "alcCreateContext failed"};
+        }
+        if (!alcMakeContextCurrent(context_)) {
+            alcDestroyContext(context_);
+            context_ = nullptr;
+            if (device_) alcCloseDevice(device_);
+            device_ = nullptr;
+            throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE, "alcMakeContextCurrent failed"};
+        }
+        alGenSources(1, &source_);checkAlError(device_, "alGenSources");
+        alGenBuffers(static_cast<ALsizei>(buffers_.size()), buffers_.data());checkAlError(device_, "alGenBuffers");
+        for (ALuint buf : buffers_) {
+            alBufferData(buf, AL_FORMAT_STEREO16, silentBuffer_.data(),
+                static_cast<ALsizei>(silentBuffer_.size() * sizeof(int16_t)), requestedSampleRate);checkAlError(device_, "alBufferData");
+            alSourceQueueBuffers(source_, 1, &buf);checkAlError(device_, "alSourceQueueBuffers");
+            // Buffer is queued in the source, not available for reuse yet.
+        }
+        alSourcePlay(source_);checkAlError(device_, "alSourcePlay");
+        alSourcef(source_, AL_GAIN, 1.0f);checkAlError(device_, "alSourcef AL_GAIN");
+        alListenerf(AL_GAIN, 1.0f);checkAlError(device_, "alListenerf AL_GAIN");
+        rate_ = requestedSampleRate;
+    }
+    ~OpenALSink() override
+    {
+        if (source_) {
+            alSourceStop(source_);
+            alDeleteSources(1, &source_);
+        }
+        if (!buffers_.empty()) alDeleteBuffers(static_cast<ALsizei>(buffers_.size()), buffers_.data());
+        if (context_) {
+            alcMakeContextCurrent(nullptr);
+            alcDestroyContext(context_);
+        }
+        if (device_) alcCloseDevice(device_);
+    }
+    unsigned Rate() const noexcept override { return rate_; }
+    std::size_t Write(const void* data, std::size_t bytes) override
+    {
+        // OpenAL contexts are per-thread; make ours current on the output thread.
+        if (context_)alcMakeContextCurrent(context_);
+        // Recycle finished buffers so they can be refilled.
+        ALint processed = 0;
+        alGetSourcei(source_, AL_BUFFERS_PROCESSED, &processed);
+        while (processed-- > 0) {
+            ALuint buf = 0;
+            alSourceUnqueueBuffers(source_, 1, &buf);checkAlError(device_, "alSourceUnqueueBuffers");
+            availableBuffers_.push_back(buf);
+        }
+        // Queue the mixed PCM into available OpenAL buffers.
+        std::size_t offset = 0;
+        while (offset < bytes && !availableBuffers_.empty()) {
+            ALuint buf = availableBuffers_.front();
+            availableBuffers_.pop_front();
+            const std::size_t chunk = std::min(bytes - offset, bufferBytes);
+            alBufferData(buf, AL_FORMAT_STEREO16,
+                static_cast<const ALbyte*>(data) + offset, static_cast<ALsizei>(chunk), rate_);checkAlError(device_, "alBufferData");
+            alSourceQueueBuffers(source_, 1, &buf);checkAlError(device_, "alSourceQueueBuffers");
+            offset += chunk;
+        }
+        // Keep the source playing if it has stalled.
+        ALint state = 0;
+        alGetSourcei(source_, AL_SOURCE_STATE, &state);checkAlError(device_, "alGetSourcei AL_SOURCE_STATE");
+        if (state != AL_PLAYING) alSourcePlay(source_);checkAlError(device_, "alSourcePlay restart");
+        return offset;
+    }
+private:
+    ALCdevice* device_{};
+    ALCcontext* context_{};
+    ALuint source_{};
+    std::array<ALuint, numBuffers> buffers_{};
+    std::deque<ALuint> availableBuffers_;
+    unsigned rate_{};
+    std::array<int16_t, framesPerBuffer * 2> silentBuffer_{};
+};
+std::unique_ptr<Sink> OpenSink() { return std::make_unique<OpenALSink>(); }
+#elif defined(HP2_AUDIO_SNDIO)
 class SndioSink final:public Sink {
 public:
     SndioSink()
