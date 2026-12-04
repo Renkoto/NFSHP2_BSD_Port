@@ -363,7 +363,7 @@ if(UNIX AND NOT APPLE AND HP2_ENABLE_VULKAN)
         "HP2_OPENAL_LIBRARY;HP2_OPENAL_INCLUDE_DIR" OFF)
     cmake_dependent_option(HP2_AUDIO_SNDIO "Play audio through sndio" OFF
         "HP2_SNDIO_LIBRARY;HP2_SNDIO_INCLUDE_DIR" OFF)
-    add_executable(NFSHP2 src/unix/main.cpp src/unix/audio.cpp src/unix/input.cpp)
+    add_executable(NFSHP2 src/unix/main.cpp src/unix/audio.cpp src/unix/input.cpp src/unix/reverb.cpp)
     target_link_libraries(NFSHP2 PRIVATE "$<LINK_GROUP:RESCAN,NFSHP2Engine,NFSHP2Core>"
         PkgConfig::SDL2 Threads::Threads)
     target_compile_options(NFSHP2 PRIVATE -Wall -Wextra)

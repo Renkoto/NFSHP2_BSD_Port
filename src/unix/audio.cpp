@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "reverb.hpp"
 #include "src/NativeAsyncWorker.hpp"
 
 #include "bsound/include/NativeEnvelope.hpp"
@@ -67,6 +68,8 @@ struct Voice {
     Ps2AdpcmHistory movieHistory{};
     double cursor{};
     uint32_t pitch{};
+    // Reverb core this voice also sends to, or -1 for the dry path only.
+    int effectCore{-1};
     bool opened{},playing{},paused{},loop{};
 
     void Append(PcmWave pcm)
@@ -100,7 +103,8 @@ struct Voice {
         }
     }
 
-    void Mix(std::array<float,framesPerBuffer*2>& output,unsigned sampleRate)
+    // Adds the voice to the dry output and, when wet is set, to its effect bus input.
+    void Mix(std::array<float,framesPerBuffer*2>& output,float* wet,unsigned sampleRate)
     {
         if(!playing || paused)return;
         const bool constantEnvelope=envelope.State()==NativeEnvelope::Phase::Sustain || envelope.Silent();
@@ -133,8 +137,14 @@ struct Voice {
                         const float a=pcm.samples[index*channelCount+channel];
                         const float b=pcm.samples[next*channelCount+channel];
                         const auto value=(a+(b-a)*fraction)*gain;
-                        output[2*frame]+=value*mix.output[channel][0];
-                        output[2*frame+1]+=value*mix.output[channel][1];
+                        const float left=value*mix.output[channel][0];
+                        const float right=value*mix.output[channel][1];
+                        output[2*frame]+=left;
+                        output[2*frame+1]+=right;
+                        if(wet) {
+                            wet[2*frame]+=left;
+                            wet[2*frame+1]+=right;
+                        }
                     }
                     cursor+=step;++frame;
                 }
@@ -310,6 +320,17 @@ std::unique_ptr<Sink> OpenSink() {return std::make_unique<NullSink>();}
 
 }
 
+// One of the two retained SPU2 effect cores: a reverb fed by the voices that
+// enable it, returned to the output at the authored volume and pan.
+struct EffectBus {
+    Reverb::Parameters parameters;
+    Reverb reverb;
+    std::array<float,framesPerBuffer*2> input{},output{};
+    uint16_t volume{};
+    int8_t pan{};
+    bool enabled{true};
+};
+
 struct AudioDevice::State {
     explicit State(bSound& sound):library(sound),queue(*sound.Driver()) {}
     ~State() {StopOutput();decoder.Stop();}
@@ -347,6 +368,7 @@ struct AudioDevice::State {
         if(sink)return;
         sink=OpenSink();
         sampleRate=sink->Rate();
+        for(auto& bus:effects)bus.reverb.Configure(sampleRate,bus.parameters);
         initialized=true;
         outputStop=false;
         outputFailed=false;
@@ -360,6 +382,108 @@ struct AudioDevice::State {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         sink.reset();
         initialized=false;
+    }
+
+    // Voices on cores 0 and 1 are slots 0..23 and 24..47.
+    static constexpr std::size_t voicesPerCore=24;
+
+    // Only voices whose cue enables an effect send to it; speech never does.
+    static bool UsesEffect(const WorldAudioRequest& operation)
+    {
+        if(operation.instance && operation.instance->sampleType==1)return false;
+        if(!operation.cue || !operation.cue->metadata)return false;
+        if(operation.cue->metadataSize!=52)
+            throw AudioFailure{WORLD_AUDIO_RESOURCE_FAILURE,"Effect route has no 52-byte cue record"};
+        return operation.cue->metadata[0x26] || operation.cue->metadata[0x27];
+    }
+
+    EffectBus& Bus(const WorldAudioRequest& operation)
+    {
+        if(operation.effectCore<0 || operation.effectCore>=static_cast<int32_t>(effects.size()))
+            throw AudioFailure{WORLD_AUDIO_INVALID_BINDING,"Effect command has no core bus"};
+        return effects[static_cast<std::size_t>(operation.effectCore)];
+    }
+
+    // Reconfiguring clears the delay history, like the original core reset.
+    void Rebuild(EffectBus& bus)
+    {
+        if(initialized)bus.reverb.Configure(sampleRate,bus.parameters);
+    }
+
+    void SetEffectParameters(EffectBus& bus,const Reverb::Parameters& parameters)
+    {
+        const auto& old=bus.parameters;
+        if(old.reflectionsDelayMs==parameters.reflectionsDelayMs && old.reverbDelayMs==parameters.reverbDelayMs &&
+            old.decaySeconds==parameters.decaySeconds && old.roomFilterHz==parameters.roomFilterHz)return;
+        bus.parameters=parameters;
+        Rebuild(bus);
+    }
+
+    void SetEffectEnabled(EffectBus& bus,bool enabled)
+    {
+        // Enabling starts from an empty work area; a disabled bus returns silence.
+        if(enabled)Rebuild(bus);
+        bus.enabled=enabled;
+    }
+
+    void ApplyEffectAttribute(const WorldAudioRequest& operation)
+    {
+        auto& bus=Bus(operation);
+        auto parameters=bus.parameters;
+        switch(operation.effectParameter) {
+        case 1:
+            // The game only ever selects mode 6.
+            if(operation.effectPreset!=6)
+                throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE,"Only reverb mode 6 is implemented"};
+            bus.enabled=false;
+            bus.parameters=Reverb::Parameters{};
+            Rebuild(bus);
+            break;
+        case 2:
+            bus.volume=static_cast<uint16_t>(operation.effectPreset);
+            break;
+        case 3:
+            // The game stores the low byte minus 127 as a signed pan.
+            bus.pan=static_cast<int8_t>(static_cast<uint8_t>(static_cast<uint8_t>(operation.effectPreset)-127u));
+            break;
+        case 4:
+            if(operation.effectPreset!=0)
+                throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE,"Nonzero reverb delay is not implemented"};
+            parameters.reflectionsDelayMs=parameters.reverbDelayMs=Reverb::Parameters{}.reflectionsDelayMs;
+            SetEffectParameters(bus,parameters);
+            break;
+        case 5:
+            if(operation.effectPreset!=0)
+                throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE,"Nonzero reverb feedback is not implemented"};
+            parameters.decaySeconds=Reverb::Parameters{}.decaySeconds;
+            SetEffectParameters(bus,parameters);
+            break;
+        default:
+            throw AudioFailure{WORLD_AUDIO_INVALID_BINDING,"Unknown effect attribute"};
+        }
+    }
+
+    // Linear return gains for the left and right output, from the authored
+    // volume and pan (the original uses +/-129 per pan step, not the voice table).
+    std::array<float,2> EffectReturn(const EffectBus& bus) const noexcept
+    {
+        const int pan=mode<2?0:std::max(-127,static_cast<int>(bus.pan));
+        const int left=pan>0?std::max(0,static_cast<int>(double(pan)*-129.0+bus.volume)):bus.volume;
+        const int right=pan<0?std::max(0,static_cast<int>(double(pan)*129.0+bus.volume)):bus.volume;
+        return {static_cast<float>(left)/16383.0f,static_cast<float>(right)/16383.0f};
+    }
+
+    void MixEffects(std::array<float,framesPerBuffer*2>& mix)
+    {
+        for(auto& bus:effects) {
+            if(!bus.enabled)continue;
+            bus.reverb.Process(bus.input.data(),bus.output.data(),framesPerBuffer);
+            const auto gain=EffectReturn(bus);
+            for(std::size_t frame=0;frame<framesPerBuffer;++frame) {
+                mix[2*frame]+=bus.output[2*frame]*gain[0];
+                mix[2*frame+1]+=bus.output[2*frame+1]*gain[1];
+            }
+        }
     }
 
     // Output runs on its own thread so a stalled logical update, a display
@@ -381,9 +505,12 @@ struct AudioDevice::State {
                         voice.RefillMusic(decoder);
                     }
                     mix.fill(0.0f);
+                    for(auto& bus:effects)bus.input.fill(0.0f);
                     for(auto& voice:voices)
                         if(voice.playing && !voice.paused && !voice.chunks.empty())
-                            voice.Mix(mix,sampleRate);
+                            voice.Mix(mix,voice.effectCore>=0?
+                                effects[static_cast<std::size_t>(voice.effectCore)].input.data():nullptr,sampleRate);
+                    MixEffects(mix);
                     const float gain=masterGain;
                     for(std::size_t i=0;i<mix.size();++i)
                         block[i]=static_cast<int16_t>(std::clamp(mix[i]*gain,-32768.0f,32767.0f));
@@ -440,7 +567,9 @@ struct AudioDevice::State {
                 throw AudioFailure{WORLD_AUDIO_STALE_REFERENCE,"native audio channels still have a previous owner"};
         }
         check(library.Voices().Assign(operation,id),"Assign native audio voice");
+        const bool effect=UsesEffect(operation);
         voice=Voice{};
+        voice.effectCore=effect?static_cast<int>(id/voicesPerCore):-1;
         voice.sample={operation.instance,operation.instanceGeneration};
         voice.sequence=operation.sequence;
         voice.bank=operation.bank;
@@ -628,11 +757,18 @@ struct AudioDevice::State {
             // The engine owns these publications and emits actual per-voice changes.
             break;
         case WORLD_AUDIO_SET_CORE_EFFECT_VOLUME:
+            Bus(operation).volume=operation.effectCoreVolume;
+            break;
         case WORLD_AUDIO_SET_CORE_EFFECT_PAN:
+            Bus(operation).pan=operation.effectCorePan;
+            break;
         case WORLD_AUDIO_SET_CORE_EFFECT_ATTRIBUTE:
+            ApplyEffectAttribute(operation);
+            break;
         case WORLD_AUDIO_SET_CORE_EFFECT_ENABLED:
-            // This first backend mixes the dry outputs. The reverb buses
-            // do not affect the retained dry voice gain or sample timing.
+            if(operation.effectPreset!=0 && operation.effectPreset!=1)
+                throw AudioFailure{WORLD_AUDIO_INVALID_BINDING,"Invalid effect enable value"};
+            SetEffectEnabled(Bus(operation),operation.effectPreset!=0);
             break;
         default:
             throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE,"Unsupported native audio request"};
@@ -645,6 +781,7 @@ struct AudioDevice::State {
     NativeAudioCommandPump commands;
     std::map<const WorldAudioBank*,NativeSoundBankCache> banks;
     std::array<Voice,48> voices{};
+    std::array<EffectBus,2> effects{};
     std::unique_ptr<Sink> sink;
     unsigned sampleRate{requestedSampleRate};
     float masterGain{1.0f};
