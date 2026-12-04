@@ -1146,21 +1146,33 @@ void EcstasyDisplayFrameRate(frontend::FlailerResources& resources,
 // CPU durations refer to the submitted frame. GPU duration refers only to
 // the explicitly identified completed submission, obtained after its fence.
 // Unsupported timestamp queues leave gpuTimeAvailable false.
-struct EcstasyVulkanFrameStatistics {
-    double gatherMilliseconds{},fenceWaitMilliseconds{},recordSubmitMilliseconds{},presentMilliseconds{};
+
+// Neutral frame statistics shared by every graphics backend.
+// Vulkan extends this with its own fields; OpenGL populates the common set.
+struct EcstasyFrameStatistics {
     double gpuMilliseconds{};
     std::uint64_t submittedFrame{},completedGpuFrame{};
+    std::uint64_t drawBatches{},particles{};
+    bool presentationTarget{},presentAccepted{};
+};
+
+// Neutral colour readback for cross-backend debugging.
+// Vulkan aliases this name; each backend fills the same fields.
+struct EcstasyColorReadback {
+    std::uint32_t width{},height{};
+    std::vector<std::uint8_t> rgba;
+};
+
+struct EcstasyVulkanFrameStatistics : public EcstasyFrameStatistics {
+    double gatherMilliseconds{},fenceWaitMilliseconds{},recordSubmitMilliseconds{},presentMilliseconds{};
     std::uint64_t textureValidations{},textureUploads{},textureUploadBytes{},textureStagingAllocations{};
-    std::uint64_t pipelineCreations{},drawBatches{},particles{};
+    std::uint64_t pipelineCreations{};
     // Actual CPU budget and distinct threads that recorded draw commands.
     // These are work diagnostics, not an estimate of physical GPU speed.
     std::uint32_t availableCpuThreads{},commandRecordingThreads{},commandRecordingChunks{};
     // Actually executed retained secondary buffers; these did not record again.
     std::uint32_t reusedCommandBuffers{};
     bool gpuTimeAvailable{};
-    // Queue acceptance, not monitor scan-out. Offscreen rendering has no
-    // presentation target; OUT_OF_DATE never counts as an accepted present.
-    bool presentationTarget{},presentAccepted{};
     // Native preparation was reused, but this frame was recorded/submitted.
     bool reusedPreparation{};
 };
@@ -1209,10 +1221,7 @@ struct EcstasyVulkanOptions {
     bool streamTransformBatching{true};
     std::uint32_t anisotropy{16};
 };
-struct EcstasyVulkanColorReadback {
-    std::uint32_t width{},height{};
-    std::vector<std::uint8_t> rgba;
-};
+struct EcstasyVulkanColorReadback : public EcstasyColorReadback {};
 #endif
 
 class EcstasyDevice {
@@ -1232,9 +1241,12 @@ public:
     virtual void SetLogicalSize(std::uint32_t width,std::uint32_t height)=0;
     virtual std::uint32_t Width() const noexcept=0;
     virtual std::uint32_t Height() const noexcept=0;
-    // Backend-specific statistics; the Vulkan variant is named accordingly.
-    virtual const void* LastFrameStatistics() const noexcept=0;
-    virtual void ReadColorTarget(std::int32_t target=0)=0;
+    // Backend-specific statistics; cast down to the concrete type when the
+    // host knows which backend is active.
+    virtual const EcstasyFrameStatistics* LastFrameStatistics() const noexcept=0;
+    // Explicit diagnostics only. Returns the actual RGBA pixels; normal
+    // Render never reads colour back to the CPU.
+    virtual EcstasyColorReadback ReadColorTarget(std::int32_t target=0)=0;
 };
 
 // Vulkan implementation of EcstasyDevice.
@@ -1256,10 +1268,10 @@ public:
     void SetLogicalSize(std::uint32_t width,std::uint32_t height) override;
     std::uint32_t Width() const noexcept override;
     std::uint32_t Height() const noexcept override;
-    const void* LastFrameStatistics() const noexcept override;
+    const EcstasyFrameStatistics* LastFrameStatistics() const noexcept override;
     // Explicit diagnostics only. This waits for the submitted image and copies
     // its actual RGBA pixels; normal Render never reads colour back to the CPU.
-    void ReadColorTarget(std::int32_t target=0) override;
+    EcstasyColorReadback ReadColorTarget(std::int32_t target=0) override;
 private:
     struct Storage;
     std::unique_ptr<Storage> storage_;
@@ -1267,12 +1279,26 @@ private:
 #endif
 
 // OpenGL implementation of EcstasyDevice.
+// No SDL dependency: the host passes window/context lifecycle callbacks.
 #ifdef HP2_ENABLE_OPENGL
+struct EcstasyOpenGLOptions {
+    void* nativeWindow{};
+    void* context{}; // OpenGL context created by the host (SDL_GL_CreateContext).
+    // Context lifecycle callbacks (provided by the host, no SDL dependency here).
+    void (*makeCurrent)(void* window,void* context){};
+    void (*swapBuffers)(void* window){};
+    void (*setSwapInterval)(void* window,int interval){};
+    void* (*getProcAddress)(const char* name){};
+    void (*destroyContext)(void* context){};
+    bool vsync{true};
+    EcstasyTextureFilter textureFilter{EcstasyTextureFilter::Authored};
+    EcstasyAntialiasing antialiasing{EcstasyAntialiasing::Off};
+    bool sharpScaling{};
+    std::uint32_t anisotropy{1};
+};
 class EcstasyOpenGLDevice final : public EcstasyDevice {
 public:
-    explicit EcstasyOpenGLDevice(void* nativeWindow,std::uint32_t width,std::uint32_t height,
-        bool vsync,EcstasyTextureFilter textureFilter,EcstasyAntialiasing antialiasing,
-        bool sharpScaling,std::uint32_t anisotropy);
+    explicit EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options);
     ~EcstasyOpenGLDevice() override;
     EcstasyOpenGLDevice(const EcstasyOpenGLDevice&)=delete;
     EcstasyOpenGLDevice& operator=(const EcstasyOpenGLDevice&)=delete;
@@ -1287,10 +1313,11 @@ public:
     void SetLogicalSize(std::uint32_t width,std::uint32_t height) override;
     std::uint32_t Width() const noexcept override;
     std::uint32_t Height() const noexcept override;
-    const void* LastFrameStatistics() const noexcept override;
-    void ReadColorTarget(std::int32_t target=0) override;
-private:
+    const EcstasyFrameStatistics* LastFrameStatistics() const noexcept override;
+    EcstasyColorReadback ReadColorTarget(std::int32_t target=0) override;
+public:
     struct Storage;
+private:
     std::unique_ptr<Storage> storage_;
 };
 #endif
