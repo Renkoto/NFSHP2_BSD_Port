@@ -12824,10 +12824,10 @@ void EcstasyVulkanDevice::SetSharpScaling(bool sharp) noexcept
 }
 std::uint32_t EcstasyVulkanDevice::Width() const noexcept{return storage_->options.width;}
 std::uint32_t EcstasyVulkanDevice::Height() const noexcept{return storage_->options.height;}
-const void* EcstasyVulkanDevice::LastFrameStatistics() const noexcept{return &storage_->statistics;}
-void EcstasyVulkanDevice::ReadColorTarget(std::int32_t target)
+const EcstasyFrameStatistics* EcstasyVulkanDevice::LastFrameStatistics() const noexcept{return &storage_->statistics;}
+EcstasyColorReadback EcstasyVulkanDevice::ReadColorTarget(std::int32_t target)
 {
-    (void)storage_->ReadColorTarget(target);
+    return storage_->ReadColorTarget(target);
 }
 }
 #endif // HP2_ENABLE_VULKAN
