@@ -299,9 +299,16 @@ foreach(target IN ITEMS NFSHP2Core NFSHP2Engine)
             # Keep layout/observer members and virtual slots. Newer Clang
             # diagnoses these more broadly than the required GCC/MSVC gates.
             # All other diagnostics remain errors in these auxiliary builds.
-            target_compile_options(${target} PRIVATE -Wno-unused-const-variable
-                -Wno-unnecessary-virtual-specifier -Wno-unused-private-field
-                -Wno-unused-but-set-global)
+            include(CheckCXXCompilerFlag)
+            foreach(flag IN ITEMS -Wno-unused-const-variable
+                    -Wno-unnecessary-virtual-specifier -Wno-unused-private-field
+                    -Wno-unused-but-set-global)
+                string(MAKE_C_IDENTIFIER "HP2_HAVE${flag}" flag_var)
+                check_cxx_compiler_flag(${flag} ${flag_var})
+                if(${flag_var})
+                    target_compile_options(${target} PRIVATE ${flag})
+                endif()
+            endforeach()
         endif()
     endif()
 endforeach()
