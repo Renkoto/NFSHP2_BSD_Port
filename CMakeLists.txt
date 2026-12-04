@@ -295,10 +295,10 @@ foreach(target IN ITEMS NFSHP2Core NFSHP2Engine)
         set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
-        if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # Keep layout/observer members and virtual slots. Clang 23
+        if((MINGW OR UNIX) AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            # Keep layout/observer members and virtual slots. Newer Clang
             # diagnoses these more broadly than the required GCC/MSVC gates.
-            # All other diagnostics remain errors in this auxiliary cross-build.
+            # All other diagnostics remain errors in these auxiliary builds.
             target_compile_options(${target} PRIVATE -Wno-unused-const-variable
                 -Wno-unnecessary-virtual-specifier -Wno-unused-private-field
                 -Wno-unused-but-set-global)
