@@ -38,7 +38,6 @@ struct GLProcs {
     void (*DepthFunc)(unsigned int){};
     void (*DepthMask)(bool){};
     void (*ColorMask)(bool,bool,bool,bool){};
-    void (*ProvokingVertex)(unsigned int){};
     void (*ActiveTexture)(unsigned int){};
     void (*BindTexture)(unsigned int,unsigned int){};
     void (*TexParameteri)(unsigned int,unsigned int,int){};
@@ -120,7 +119,6 @@ struct GLProcs {
         DepthFunc=reinterpret_cast<decltype(DepthFunc)>(sym("glDepthFunc"));
         DepthMask=reinterpret_cast<decltype(DepthMask)>(sym("glDepthMask"));
         ColorMask=reinterpret_cast<decltype(ColorMask)>(sym("glColorMask"));
-        ProvokingVertex=reinterpret_cast<decltype(ProvokingVertex)>(sym("glProvokingVertex"));
         ActiveTexture=reinterpret_cast<decltype(ActiveTexture)>(sym("glActiveTexture"));
         BindTexture=reinterpret_cast<decltype(BindTexture)>(sym("glBindTexture"));
         TexParameteri=reinterpret_cast<decltype(TexParameteri)>(sym("glTexParameteri"));
@@ -594,11 +592,9 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         version?reinterpret_cast<const char*>(version):"?");
 
     if(storage_->gl.DebugMessageCallback && storage_->gl.DebugMessageControl) {
-        storage_->gl.Enable(0x9291); // GL_DEBUG_OUTPUT
-        storage_->gl.Enable(0x9292); // GL_DEBUG_OUTPUT_SYNCHRONOUS
+        // KHR_debug extension callbacks are available but glEnable(GL_DEBUG_OUTPUT)
+        // and friends are not part of GL 3.3 core; skip them to avoid GL_INVALID_ENUM.
         storage_->gl.DebugMessageCallback(GlDebugMessageCallback,nullptr);
-        unsigned int ids[]={};
-        storage_->gl.DebugMessageControl(0,0,0x8268,0,ids,false); // DONT_CARE, NOTIFICATION
     }
 
     storage_->ready=true;
@@ -717,7 +713,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.DepthMask(draw.zWriteEnabled);
 
         // Provoking vertex for flat varyings.
-        gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
+        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
 
         // Shader.
         gl.UseProgram(storage_->screenProgram.id);
@@ -744,7 +740,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         }
 
         // Draw: source quads use triangle fan.
-        gl.DrawArrays(0x0007,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
+        gl.DrawArrays(0x0006,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
     }
 
     // Step 1b: render world strips (race geometry).
@@ -814,7 +810,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.DepthMask(draw.zWriteEnabled);
 
         // Provoking vertex for flat varyings.
-        gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
+        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
 
         // Shader.
         gl.UseProgram(storage_->screenProgram.id);
@@ -885,7 +881,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
         gl.DepthFunc(0x0203); // GL_LESS
         gl.DepthMask(draw.zWriteEnabled);
-        gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
+        // Provoking vertex for flat varyings.
+        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
 
         gl.UseProgram(storage_->screenProgram.id);
 
@@ -906,7 +903,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         }
 
         // Draw: each quad is a triangle fan of 4 vertices.
-        gl.DrawArrays(0x0007,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
+        gl.DrawArrays(0x0006,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
     }
 
     // Step 1d: render post-processing passes (fog, B&W, depth of field, etc.).
@@ -948,7 +945,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
         gl.DepthFunc(0x0203); // GL_LESS
         gl.DepthMask(false); // Post-processing does not write depth
-        gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
+        // Provoking vertex for flat varyings.
+        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
 
         gl.UseProgram(storage_->postProcessProgram.id);
 

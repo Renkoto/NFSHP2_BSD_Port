@@ -60,10 +60,10 @@ void main() {
 
     vec4 sampleColor;
     if (u_drawParams.z < 0.0) {
-        sampleColor = textureLod(u_imageTexture, uv, 0.0);
+        sampleColor = texture(u_imageTexture, uv, 0.0);
     } else {
-        sampleColor = lod <= 0.0 ? textureLod(u_imageTexture, uv, 0.0) :
-            textureLod(u_imageTexture, uv, u_drawParams.z < 2.0 ? 0.0 : lod);
+        sampleColor = lod <= 0.0 ? texture(u_imageTexture, uv) :
+            texture(u_imageTexture, uv, u_drawParams.z < 2.0 ? 0.0 : lod);
     }
     sampleColor.a *= 255.0 / 128.0;
 
