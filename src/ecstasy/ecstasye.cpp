@@ -9501,7 +9501,8 @@ void EcstasyVulkanDevice::Storage::Initialize()
         Require(options.nativeInstance,"A Win32 Vulkan surface requires its real HINSTANCE");
         extensions={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
 #else
-        throw std::runtime_error("This Vulkan build has no native window surface for this platform");
+        Require(options.createSurface,"This platform needs a host-provided Vulkan surface");
+        for(const auto& name:options.instanceExtensions)extensions.push_back(name.c_str());
 #endif
     }
     instance=createVulkanInstance(apiVersion,extensions);
@@ -9511,6 +9512,13 @@ void EcstasyVulkanDevice::Storage::Initialize()
         createSurface.hinstance=static_cast<HINSTANCE>(options.nativeInstance);
         createSurface.hwnd=static_cast<HWND>(options.nativeWindow);
         vkRequired(vkCreateWin32SurfaceKHR(instance,&createSurface,nullptr,&surface),"vkCreateWin32SurfaceKHR");
+    }
+#else
+    if(options.nativeWindow) {
+        static_assert(sizeof(VkSurfaceKHR)==sizeof(std::uint64_t),"Host surfaces need 64-bit Vulkan handles");
+        std::uint64_t handle{};
+        Require(options.createSurface(options.surfaceContext,instance,&handle) && handle,"The host could not create a Vulkan surface");
+        std::memcpy(&surface,&handle,sizeof(surface));
     }
 #endif
     const auto devices=vulkanPhysicalDevices(instance);

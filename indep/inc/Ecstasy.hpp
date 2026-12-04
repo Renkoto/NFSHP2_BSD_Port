@@ -8,6 +8,8 @@
 #include "indep/inc/Timer.hpp"
 #include <array>
 #include <memory>
+#include <string>
+#include <vector>
 struct WeatherQuery;
 namespace hp2 { class ResourceRegistry; class EcstasyFrame; struct TextureInfo; }
 typedef hp2::ResourceRegistry NativeResourceRegistry;
@@ -1180,6 +1182,11 @@ struct EcstasyVulkanOptions {
     bool vsync{true};
     void* nativeInstance{};
     void* nativeWindow{};
+    // Hosts without a Win32 surface (SDL2 on Unix) list the instance extensions
+    // and create the surface themselves. Both handles are raw Vulkan values.
+    std::vector<std::string> instanceExtensions;
+    bool (*createSurface)(void* context,void* instance,std::uint64_t* surface){};
+    void* surfaceContext{};
     std::string adapterId;
     // Native PC quality controls. Authored preserves the released TEX1
     // path for source comparisons; the desktop launcher chooses its default.
