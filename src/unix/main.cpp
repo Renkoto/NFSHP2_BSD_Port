@@ -480,7 +480,7 @@ private:
         std::vector<const char*> extensions(count);
         Require(SDL_Vulkan_GetInstanceExtensions(window_,&count,extensions.data())==SDL_TRUE,SDL_GetError());
         for(const auto* extension:extensions)options.instanceExtensions.emplace_back(extension);
-        options.createSurface=CreateSurface;options.surfaceContext=window_;
+        options.nativeWindow=window_;options.createSurface=CreateSurface;options.surfaceContext=window_;
         options.vsync=settings.vsync;options.fixedRenderExtent=true;
         options.textureFilter=static_cast<EcstasyTextureFilter>(settings.textureFilter);
         options.antialiasing=static_cast<EcstasyAntialiasing>(settings.antialiasing);
