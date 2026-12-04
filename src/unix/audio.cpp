@@ -10,11 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <type_traits>
 #include <future>
@@ -225,14 +228,11 @@ private:
 std::unique_ptr<Sink> OpenSink() {return std::make_unique<NullSink>();}
 #endif
 
-struct OutputBuffer {
-    std::array<int16_t,framesPerBuffer*2> samples{};
-};
 }
 
 struct AudioDevice::State {
     explicit State(bSound& sound):library(sound),queue(*sound.Driver()) {}
-    ~State() {decoder.Stop();StopOutput();}
+    ~State() {StopOutput();decoder.Stop();}
 
     std::optional<PcmWave> DecodeStream(const WorldAudioRequest& operation)
     {
@@ -268,43 +268,65 @@ struct AudioDevice::State {
         sink=OpenSink();
         sampleRate=sink->Rate();
         initialized=true;
+        outputStop=false;
+        outputFailed=false;
+        outputThread=std::thread([this] {OutputLoop();});
     }
 
     void StopOutput() noexcept
     {
+        outputStop=true;
+        if(outputThread.joinable())outputThread.join();
+        std::lock_guard<std::recursive_mutex> lock(mutex);
         sink.reset();
         initialized=false;
     }
 
-    // Write what the device accepts, then mix another block only while fewer
-    // than two are waiting. A stalled device therefore also stalls the voices
-    // instead of letting them run ahead of what is heard.
-    void FlushQueued()
+    // Output runs on its own thread so a stalled logical update, a display
+    // reconfiguration or a slow frame cannot drain the device. It only reads
+    // the mixed block, so the mixer state stays serialized by mutex.
+    void OutputLoop()
     {
-        while(queued) {
-            const auto& buffer=ring[head];
-            const auto* bytes=reinterpret_cast<const unsigned char*>(buffer.samples.data())+headOffset;
-            const auto accepted=sink->Write(bytes,bufferBytes-headOffset);
-            if(!accepted)return;
-            headOffset+=accepted;
-            if(headOffset<bufferBytes)return;
-            headOffset=0;head=(head+1)%ring.size();--queued;
+        std::array<float,framesPerBuffer*2> mix{};
+        std::array<int16_t,framesPerBuffer*2> block{};
+        std::size_t offset=bufferBytes;
+        for(;;) {
+            if(outputStop.load(std::memory_order_relaxed))return;
+            if(offset>=bufferBytes) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mutex);
+                    if(outputFailed)return;
+                    for(auto& voice:voices) {
+                        voice.RefillMovie();
+                        voice.RefillMusic(decoder);
+                    }
+                    mix.fill(0.0f);
+                    for(auto& voice:voices)
+                        if(voice.playing && !voice.paused && !voice.chunks.empty())
+                            voice.Mix(mix,sampleRate);
+                    const float gain=masterGain;
+                    for(std::size_t i=0;i<mix.size();++i)
+                        block[i]=static_cast<int16_t>(std::clamp(mix[i]*gain,-32768.0f,32767.0f));
+                }
+                offset=0;
+            }
+            std::size_t accepted=0;
+            try {
+                accepted=sink->Write(reinterpret_cast<const unsigned char*>(block.data())+offset,bufferBytes-offset);
+            } catch(const AudioFailure& failure) {
+                FailOutput(failure.detail);return;
+            } catch(const std::exception& failure) {
+                FailOutput(failure.what());return;
+            }
+            if(accepted)offset+=accepted;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 
-    void Submit()
+    void FailOutput(std::string detail)
     {
-        FlushQueued();
-        while(queued<2) {
-            auto& buffer=ring[(head+queued)%ring.size()];
-            mixBuffer.fill(0.0f);
-            for(auto& voice:voices)if(voice.playing && !voice.paused && !voice.chunks.empty())voice.Mix(mixBuffer,sampleRate);
-            const float gain=masterGain;
-            for(std::size_t i=0;i<mixBuffer.size();++i)
-                buffer.samples[i]=static_cast<int16_t>(std::clamp(mixBuffer[i]*gain,-32768.0f,32767.0f));
-            ++queued;
-            FlushQueued();
-        }
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if(!outputFailed) {outputFailed=true;outputError=std::move(detail);}
     }
 
     Voice* Find(const WorldAudioRequest& operation)
@@ -544,13 +566,15 @@ struct AudioDevice::State {
     std::map<const WorldAudioBank*,NativeSoundBankCache> banks;
     std::array<Voice,48> voices{};
     std::unique_ptr<Sink> sink;
-    std::array<OutputBuffer,3> ring{};
-    std::size_t head{},queued{},headOffset{};
     unsigned sampleRate{requestedSampleRate};
     float masterGain{1.0f};
-    std::array<float,framesPerBuffer*2> mixBuffer{};
     uint8_t mode{2};
     bool initialized{};
+    std::recursive_mutex mutex;
+    std::thread outputThread;
+    std::atomic<bool> outputStop{false};
+    std::string outputError;
+    bool outputFailed{};
     std::map<std::uint64_t,std::future<PcmWave>> streamDecodes;
     std::map<std::uint64_t,std::future<NativeJukeboxStart>> musicDecodes;
     NativeAsyncWorker decoder;
@@ -573,13 +597,15 @@ WorldAudioResult AudioDevice::Pump()
 {
     if(!state_)return WORLD_AUDIO_INVALID_BINDING;
     try {
-        for(auto& voice:state_->voices)voice.RefillMusic(state_->decoder);
         check(state_->commands.Pump(state_->queue,256,[this](const auto& request) {
+            std::lock_guard<std::recursive_mutex> lock(state_->mutex);
             return state_->Apply(request);
         }),"Pump retained native audio commands");
+        std::lock_guard<std::recursive_mutex> lock(state_->mutex);
+        if(state_->outputFailed)
+            throw AudioFailure{WORLD_AUDIO_BACKEND_FAILURE,state_->outputError};
         if(!state_->initialized)
             throw AudioFailure{WORLD_AUDIO_INVALID_BINDING,"Missing native audio initialize request"};
-        state_->Submit();
         return WORLD_AUDIO_OK;
     } catch(const AudioFailure& failure) {
         error_=failure.detail;
@@ -594,15 +620,17 @@ WorldAudioResult AudioDevice::Pump()
 
 void AudioDevice::SetMasterGain(float gain) noexcept
 {
-    if(state_)state_->masterGain=std::clamp(gain,0.0f,1.0f);
+    if(!state_)return;
+    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
+    state_->masterGain=std::clamp(gain,0.0f,1.0f);
 }
 
 WorldAudioResult AudioDevice::Close()
 {
     if(!state_)return WORLD_AUDIO_INVALID_BINDING;
     auto& sound=state_->library;
-    state_->decoder.Stop();
     state_->StopOutput();
+    state_->decoder.Stop();
     for(const auto& voice:state_->voices)if(voice.sample.instance)sound.Voices().ReleaseSample(voice.sample);
     state_.reset();
     return sound.CancelDeviceRequestsAfterClose();
