@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(NFSHP2 LANGUAGES C CXX)
+include(CMakeDependentOption)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -305,7 +306,12 @@ foreach(target IN ITEMS NFSHP2Core NFSHP2Engine)
     endif()
 endforeach()
 
-option(HP2_ENABLE_VULKAN "Build the physical Vulkan graphics backend" ${WIN32})
+if(WIN32 OR (UNIX AND NOT APPLE))
+    set(_hp2_vulkan_default ON)
+else()
+    set(_hp2_vulkan_default OFF)
+endif()
+option(HP2_ENABLE_VULKAN "Build the physical Vulkan graphics backend" ${_hp2_vulkan_default})
 if(HP2_ENABLE_VULKAN)
     include(cmake/Vulkan.cmake)
     target_compile_definitions(NFSHP2Core PUBLIC HP2_ENABLE_VULKAN=1)
@@ -334,6 +340,29 @@ if(WIN32 AND HP2_ENABLE_VULKAN)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2/LICENSE.txt" "$<TARGET_FILE_DIR:NFSHP2>/SDL2-LICENSE.txt"
         COMMENT "Copying the native SDL2 controller runtime")
+endif()
+
+# SDL2 + Vulkan host for Unix-like systems (FreeBSD, Linux). Audio uses sndio.
+if(UNIX AND NOT APPLE AND HP2_ENABLE_VULKAN)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    find_package(Threads REQUIRED)
+    find_library(HP2_SNDIO_LIBRARY sndio)
+    find_path(HP2_SNDIO_INCLUDE_DIR sndio.h)
+    cmake_dependent_option(HP2_AUDIO_SNDIO "Play audio through sndio" ON
+        "HP2_SNDIO_LIBRARY;HP2_SNDIO_INCLUDE_DIR" OFF)
+    add_executable(NFSHP2 src/unix/main.cpp src/unix/audio.cpp src/unix/input.cpp)
+    target_link_libraries(NFSHP2 PRIVATE "$<LINK_GROUP:RESCAN,NFSHP2Engine,NFSHP2Core>"
+        PkgConfig::SDL2 Threads::Threads)
+    target_compile_options(NFSHP2 PRIVATE -Wall -Wextra)
+    if(HP2_AUDIO_SNDIO)
+        target_compile_definitions(NFSHP2 PRIVATE HP2_AUDIO_SNDIO=1)
+        target_include_directories(NFSHP2 PRIVATE "${HP2_SNDIO_INCLUDE_DIR}")
+        target_link_libraries(NFSHP2 PRIVATE "${HP2_SNDIO_LIBRARY}")
+    else()
+        message(WARNING "sndio not found or disabled: audio output will be silent")
+    endif()
+    install(TARGETS NFSHP2 RUNTIME DESTINATION bin)
 endif()
 
 # Standalone resource utility: no renderer, audio runtime or Python dependency.
