@@ -29,8 +29,16 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#if defined(__linux__)
 #include <sys/vfs.h>
 #include <linux/magic.h>
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+#include <sys/param.h>
+#include <sys/mount.h>
+#elif defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__)
+#include <sys/param.h>
+#include <sys/mount.h>
+#endif
 #endif
 
 namespace hp2::frontend {
@@ -72,7 +80,12 @@ bool ResourceVolumeIsOptical(const GameResources& resources)
     struct statfs volume{};
     if(statfs(path.c_str(),&volume)!=0)
         throw std::system_error(errno,std::generic_category(),"Replay resource volume query failed");
+#if defined(__linux__)
     return volume.f_type==ISOFS_SUPER_MAGIC || volume.f_type==UDF_SUPER_MAGIC;
+#else
+    const std::string type=volume.f_fstypename;
+    return type=="cd9660" || type=="udf" || type=="iso9660";
+#endif
 #endif
 }
 }
