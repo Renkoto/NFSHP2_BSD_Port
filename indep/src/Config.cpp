@@ -643,9 +643,11 @@ bool PcSettingBoolean(const std::string& text,const std::string& key)
 }
 float PcSettingFloat(const std::string& text,const std::string& key)
 {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
     float value{};
-    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() || !std::isfinite(value))
+    stream>>value;
+    if(stream.fail() || stream.peek()!=std::char_traits<char>::eof() || !std::isfinite(value))
         throw std::invalid_argument("Invalid numeric PC setting: "+key);
     return value;
 }
