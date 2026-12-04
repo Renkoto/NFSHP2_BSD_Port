@@ -161,6 +161,11 @@ struct NativeProcessLaunch {
     bool skipConfigurator{},configureOnly{},profileSpecified{},configurationSpecified{};
     std::optional<std::int32_t> textureFilter,antialiasing,anisotropy;
     std::optional<bool> skipMovies,showFps;
+    // Graphics backend selection: "auto" (default), "vulkan", "gl".
+    // In auto mode Vulkan is tried first; on failure the window is recreated
+    // with an OpenGL context. Only honoured when the matching backend is
+    // compiled in; a single-backend build always uses its backend.
+    std::optional<std::string> renderer;
 };
 std::filesystem::path nativeExecutablePath();
 NativeProcessLaunch resolveNativeProcessLaunch(const std::filesystem::path& executable,
@@ -179,6 +184,10 @@ extern NativeGameplayOptions applicationNativeGameplay;
 struct NativePcSettings {
     std::int32_t width{1280},height{720};
     bool fullscreen{},vsync{true};
+    // Graphics backend: "auto" (default), "vulkan", "gl". In auto mode
+    // Vulkan is tried first; on failure the window is recreated with an
+    // OpenGL context. Only honoured when the matching backend is compiled in.
+    std::string renderer{"auto"};
     std::pair<int,int> fullscreenSize{}; // Zero selects the monitor's desktop mode.
     std::string monitorDevice;
     std::string videoAdapter;
