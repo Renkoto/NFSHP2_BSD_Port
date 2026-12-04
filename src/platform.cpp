@@ -35,6 +35,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int)
 #include <sstream>
 #include <string>
 #include <vector>
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <climits>
+#include <cerrno>
+#include <system_error>
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -334,6 +341,15 @@ std::filesystem::path nativeExecutablePath()
     }
 #elif defined(__linux__)
     return std::filesystem::read_symlink("/proc/self/exe");
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+    int name[]={CTL_KERN,KERN_PROC,KERN_PROC_PATHNAME,-1};
+    char buffer[PATH_MAX]{};
+    std::size_t size=sizeof(buffer);
+    if(sysctl(name,4,buffer,&size,nullptr,0)!=0 || !size)
+        throw std::system_error(errno,std::system_category(),"Locate NFSHP2 executable");
+    return std::filesystem::path(buffer);
+#elif defined(__NetBSD__)
+    return std::filesystem::read_symlink("/proc/curproc/exe");
 #else
     throw std::runtime_error("Executable-directory lookup is unavailable on this host");
 #endif
