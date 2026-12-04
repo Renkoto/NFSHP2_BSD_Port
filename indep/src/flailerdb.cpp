@@ -1922,7 +1922,7 @@ float FlailerTextChunk::RenderHelpCharacter(FlailerResources& resources,float x,
                 constexpr float radius=9.5f;
                 constexpr std::array<float,9> rows{{-1,-0.92388f,-0.707107f,-0.382683f,0,
                     0.382683f,0.707107f,0.92388f,1}};
-                const auto rowWidth=[radius](float row) {return radius*std::sqrt(std::max(0.0f,1.0f-row*row));};
+                const auto rowWidth=[](float row) {return radius*std::sqrt(std::max(0.0f,1.0f-row*row));};
                 for(std::size_t i=0;i+1<rows.size();++i) {
                     const float a=rowWidth(rows[i]),b=rowWidth(rows[i+1]);
                     quad({cx-a,cx+a,cx+b,cx-b},{cy+radius*rows[i],cy+radius*rows[i],
