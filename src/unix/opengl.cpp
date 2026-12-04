@@ -37,6 +37,28 @@ void DestroyOpenGLContext(void* context)
         SDL_GL_DeleteContext(static_cast<SDL_GLContext>(context));
 }
 
+// Callbacks for EcstasyOpenGLDevice: no SDL dependency inside ecstasyo.cpp.
+void MakeOpenGLCurrent(void* window,void* context)
+{
+    SDL_GL_MakeCurrent(static_cast<SDL_Window*>(window),static_cast<SDL_GLContext>(context));
+}
+
+void SwapOpenGLBuffers(void* window)
+{
+    SDL_GL_SwapWindow(static_cast<SDL_Window*>(window));
+}
+
+void* GetOpenGLProcAddress(const char* name)
+{
+    return SDL_GL_GetProcAddress(name);
+}
+
+void SetOpenGLSwapInterval(void* window,int interval)
+{
+    (void)window;
+    SDL_GL_SetSwapInterval(interval);
+}
+
 } // namespace hp2
 
 #endif // HP2_ENABLE_OPENGL

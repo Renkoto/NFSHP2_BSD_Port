@@ -45,6 +45,10 @@ namespace hp2 {
 #ifdef HP2_ENABLE_OPENGL
 void* CreateOpenGLContext(SDL_Window* window);
 void DestroyOpenGLContext(void* context);
+void MakeOpenGLCurrent(void* window,void* context);
+void SwapOpenGLBuffers(void* window);
+void* GetOpenGLProcAddress(const char* name);
+void SetOpenGLSwapInterval(void* window,int interval);
 #endif
 
 namespace {
@@ -148,14 +152,24 @@ public:
     {
         Require(SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMECONTROLLER)==0,SDL_GetError());
         sdlReady_=true;
+
+        // Resolve the requested backend. "auto" prefers Vulkan and falls back
+        // to OpenGL on device-creation failure. A single-backend build always
+        // uses its compiled backend regardless of the request.
+        bool wantVulkan=true;
 #ifdef HP2_ENABLE_OPENGL
 #if !defined(HP2_ENABLE_VULKAN)
-        graphicsIsVulkan_=false;
+        wantVulkan=false; // OpenGL-only build
 #endif
 #endif
-        try {
+        const bool vulkanForced=settings.renderer=="vulkan";
+        if(settings.renderer=="gl") wantVulkan=false;
+        else if(settings.renderer=="vulkan") wantVulkan=true;
+        // "auto": keep wantVulkan as determined above.
+
+        auto setupAndCreateGraphics=[&](bool vulkan) {
 #ifdef HP2_ENABLE_OPENGL
-            const Uint32 windowFlags=graphicsIsVulkan_ ?
+            const Uint32 windowFlags=vulkan ?
                 (SDL_WINDOW_VULKAN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN) :
                 (SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN);
 #else
@@ -166,13 +180,47 @@ public:
             Require(window_!=nullptr,SDL_GetError());
             presentationLimit_.SetLimit(settings.frameLimit);
             presentationLimit_.Reset(FrameTime());
+            graphicsIsVulkan_=vulkan;
+            graphics_=CreateGraphics(settings);
             ApplyDisplaySettings(settings.width,settings.height,settings.fullscreen,settings.vsync);
             input_=std::make_unique<UnixInputDevice>(settings.input);
             RefreshClientSize();
-            graphics_=CreateGraphics(settings);
             SDL_ShowWindow(window_);
             SDL_RaiseWindow(window_);
-        } catch(...) {Close();throw;}
+        };
+
+        try {
+#ifdef HP2_ENABLE_VULKAN
+            if(wantVulkan) {
+                setupAndCreateGraphics(true);
+            } else
+#endif
+#ifdef HP2_ENABLE_OPENGL
+            {
+                setupAndCreateGraphics(false);
+            }
+#else
+            {
+                throw std::runtime_error("No graphics backend compiled");
+            }
+#endif
+        } catch(...) {
+#ifdef HP2_ENABLE_VULKAN
+#ifdef HP2_ENABLE_OPENGL
+            // Auto mode only: Vulkan device creation failed, recreate the
+            // window with OpenGL flags and retry. A forced Vulkan request
+            // propagates the error instead.
+            if(!vulkanForced && graphicsIsVulkan_ && window_) {
+                SDL_DestroyWindow(window_);window_=nullptr;
+                graphics_.reset();glContext_=nullptr;
+                setupAndCreateGraphics(false);
+            } else
+#endif
+#endif
+            {
+                Close();throw;
+            }
+        }
     }
     ~UnixApplicationHost() override {Close();}
 
@@ -362,7 +410,8 @@ public:
         if(!graphics_)return false;
         if(graphicsIsVulkan_) {
 #ifdef HP2_ENABLE_VULKAN
-            const auto* stats=static_cast<const EcstasyVulkanFrameStatistics*>(graphics_->LastFrameStatistics());
+            const auto* base=graphics_->LastFrameStatistics();
+            const auto* stats=static_cast<const EcstasyVulkanFrameStatistics*>(base);
             result=*stats;return true;
 #endif
         }
@@ -528,15 +577,21 @@ private:
         } else {
 #ifdef HP2_ENABLE_OPENGL
             // OpenGL backend: create context, then device.
-            const auto [widthO,heightO]=LogicalCanvas();
-            auto renderWidth=RenderExtent(widthO,heightO);
-            auto renderHeight=RenderExtent(heightO,heightO);
             void* glContext=CreateOpenGLContext(window_);
-            auto result=std::make_unique<EcstasyOpenGLDevice>(
-                window_,renderWidth,renderHeight,settings.vsync,
-                static_cast<EcstasyTextureFilter>(settings.textureFilter),
-                static_cast<EcstasyAntialiasing>(settings.antialiasing),
-                settings.sharpScaling,static_cast<std::uint32_t>(settings.anisotropy));
+            EcstasyOpenGLOptions options;
+            options.nativeWindow=window_;
+            options.context=glContext;
+            options.makeCurrent=MakeOpenGLCurrent;
+            options.swapBuffers=SwapOpenGLBuffers;
+            options.setSwapInterval=SetOpenGLSwapInterval;
+            options.getProcAddress=GetOpenGLProcAddress;
+            options.destroyContext=DestroyOpenGLContext;
+            options.vsync=settings.vsync;
+            options.textureFilter=static_cast<EcstasyTextureFilter>(settings.textureFilter);
+            options.antialiasing=static_cast<EcstasyAntialiasing>(settings.antialiasing);
+            options.sharpScaling=settings.sharpScaling;
+            options.anisotropy=static_cast<std::uint32_t>(settings.anisotropy);
+            auto result=std::make_unique<EcstasyOpenGLDevice>(options);
             // Store context for later cleanup.
             glContext_=glContext;
             return result;
@@ -567,7 +622,11 @@ private:
     void RefreshClientSize()
     {
         int width=0,height=0;
-        SDL_Vulkan_GetDrawableSize(window_,&width,&height);
+        if(graphicsIsVulkan_) {
+            SDL_Vulkan_GetDrawableSize(window_,&width,&height);
+        } else {
+            SDL_GetWindowSize(window_,&width,&height);
+        }
         clientWidth_=static_cast<std::uint32_t>(std::max(0,width));
         clientHeight_=static_cast<std::uint32_t>(std::max(0,height));
     }
@@ -699,9 +758,11 @@ private:
     }
     void Close() noexcept
     {
+        // Destroy the device while its OpenGL context is still current;
+        // glDelete* calls need a live context.
         graphics_.reset();input_.reset();
-        if(menuTextInput_)SDL_StopTextInput();
         if(glContext_) {DestroyOpenGLContext(glContext_);glContext_=nullptr;}
+        if(menuTextInput_)SDL_StopTextInput();
         if(window_) {SDL_DestroyWindow(window_);window_=nullptr;}
         if(sdlReady_) {
             SDL_QuitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMECONTROLLER);
@@ -773,6 +834,7 @@ void PrintUsage()
         "  --width <n> --height <n> window size\n"
         "  --fullscreen | --windowed\n"
         "  --vsync | --no-vsync\n"
+        "  --renderer auto|vulkan|gl\n"
         "  --filter authored|bilinear|trilinear|anisotropic\n"
         "  --aa off|msaa2|msaa4|msaa8|smaa2|smaa4\n"
         "  --anisotropy 2|4|8|16\n"
