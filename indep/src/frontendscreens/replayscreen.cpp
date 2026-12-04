@@ -32,10 +32,7 @@
 #if defined(__linux__)
 #include <sys/vfs.h>
 #include <linux/magic.h>
-#elif defined(__FreeBSD__) || defined(__DragonFly__)
-#include <sys/param.h>
-#include <sys/mount.h>
-#elif defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__)
+#else
 #include <sys/param.h>
 #include <sys/mount.h>
 #endif

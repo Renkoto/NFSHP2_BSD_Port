@@ -6,7 +6,7 @@ Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2
 
 This port targets FreeBSD (built on FreeBSD 15.1 amd64). It requires a GPU with Vulkan 1.1+ support.
 
-Audio on BSD uses **sndio** instead of XAudio (the Windows backend). Audio compatibility with Linux is not verified in this port.
+Audio uses **OpenAL Soft** by default (instead of XAudio2 on Windows). sndio is available as an alternative backend.
 
 ## Game data
 
@@ -14,22 +14,22 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 
 ## System dependencies
 
-On FreeBSD 
+On FreeBSD:
 
 ```sh
-pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openalt-soft
+sudo pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openal-soft
 ```
 
 ## Build
 
 ```sh
 git clone https://github.com/Renkoto/NFSHP2_BSD_Port.git
-cd NFSHP2_NativePS2Port
+cd NFSHP2_BSD_Port
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ```
 
-(You can use sndio alternatively by disabling OpenAL with `-DHP2_AUDIO_OPENAL=OFF` and enabling `-DHP2_AUDIO_SNDIO=ON`):
+To use sndio instead, configure with `-DHP2_AUDIO_OPENAL=OFF -DHP2_AUDIO_SNDIO=ON`.
 
 The resulting executable is `build/NFSHP2`.
 
@@ -45,9 +45,9 @@ Settings live in `settings.ini` inside the profile directory.
 
 ## Linux
 
-The status of the Linux build is not verified at this point, you should be able to build it with the required dependencies but keep in mind that audio may not work out of the box.
+The Linux build is not verified on hardware. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake) and uses OpenAL Soft for audio.
 
-# Credits
+## Credits
 
 - [HDErick](https://github.com/HDErick) who saved me a lot of work thanks to their [Switch port](https://github.com/HDErick/NFSHP2_Switch_Port) 
 - [Roman](https://github.com/Romalu86) who made [NFSHP2_NativePS2Port](https://github.com/Romalu86/NFSHP2_NativePS2Port)

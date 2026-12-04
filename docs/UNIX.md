@@ -1,15 +1,16 @@
 # Unix build (FreeBSD, Linux)
 
-The host lives in `src/unix`: SDL2 window, Vulkan surface and input, sndio audio.
+The host lives in `src/unix`: SDL2 window, Vulkan surface and input, OpenAL Soft audio (sndio optional).
 It is built only when `HP2_ENABLE_VULKAN` is on, which is the default on Unix.
 
 ## Dependencies
 
-FreeBSD: `sudo pkg install cmake ninja pkgconf sdl2 vulkan-loader vulkan-headers sndio`
+FreeBSD: `sudo pkg install cmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openal-soft`
 
-A Vulkan driver is required at run time. Audio needs a running `sndiod`
-(`sudo service sndiod enable && sudo service sndiod start`). Without libsndio
-the build succeeds and audio is silent.
+A Vulkan driver is required at run time. Audio uses OpenAL Soft by default. With
+`-DHP2_AUDIO_OPENAL=OFF -DHP2_AUDIO_SNDIO=ON` it plays through sndio instead and needs
+a running `sndiod` (`sudo service sndiod enable && sudo service sndiod start`).
+Without either library the build succeeds and audio is silent.
 
 ## Build
 
