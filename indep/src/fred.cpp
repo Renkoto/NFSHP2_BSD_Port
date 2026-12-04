@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace hp2::frontend {
 
@@ -1495,11 +1497,18 @@ public:
     template<class T>T Scalar(const char* name,T value) {
         auto& node=Field(name,ProfileJsonValue::Kind::Number);
         if(reading_) {
-            T result{};std::from_chars_result parsed{};
-            if constexpr(std::is_floating_point_v<T>)parsed=std::from_chars(node.text.data(),node.text.data()+node.text.size(),result,std::chars_format::general);
-            else parsed=std::from_chars(node.text.data(),node.text.data()+node.text.size(),result,10);
-            ProfileCheck(parsed.ec==std::errc{} && parsed.ptr==node.text.data()+node.text.size(),"Profile JSON number does not fit the named field");
-            if constexpr(std::is_floating_point_v<T>)ProfileCheck(std::isfinite(result),"Profile JSON number is not finite");
+            T result{};
+            if constexpr(std::is_floating_point_v<T>) {
+                std::istringstream stream(node.text);
+                stream.imbue(std::locale::classic());
+                stream>>result;
+                ProfileCheck(!stream.fail() && stream.peek()==std::char_traits<char>::eof() && std::isfinite(result),
+                    "Profile JSON number does not fit the named field");
+            } else {
+                const auto parsed=std::from_chars(node.text.data(),node.text.data()+node.text.size(),result,10);
+                ProfileCheck(parsed.ec==std::errc{} && parsed.ptr==node.text.data()+node.text.size(),
+                    "Profile JSON number does not fit the named field");
+            }
             return result;
         }
         std::array<char,64> buffer{};std::to_chars_result result{};
