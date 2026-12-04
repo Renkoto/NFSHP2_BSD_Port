@@ -6,7 +6,9 @@
 #include "NativeAudioProfileValidation.hpp"
 #include "CarLoader.hpp"
 #include "Timer.hpp"
+#include <cstring>
 #include <tuple>
+#include <utility>
 #include "bware/inc/bWare.hpp"
 #include "bware/inc/bMath.hpp"
 
@@ -1516,7 +1518,7 @@ void FrontendPlayerManager::AppendMissingMusicTracks(const CarSoundBindings& sou
         for(std::size_t track=0;track<soundJukeboxPlayer.groups[group].tunes.size();++track) {
             bool present=false;
             for(std::int32_t i=0;i<musicSettings.count;++i)
-                if(musicSettings.rows[i].group==group && musicSettings.rows[i].track==track){present=true;break;}
+                if(static_cast<std::size_t>(musicSettings.rows[i].group)==group && static_cast<std::size_t>(musicSettings.rows[i].track)==track){present=true;break;}
             if(present)continue;
             Require(musicSettings.count>=0 && static_cast<std::size_t>(musicSettings.count)<musicSettings.rows.size(),
                 "Saved playlist exceeds its native track storage");
