@@ -1165,13 +1165,17 @@ struct EcstasyVulkanFrameStatistics {
     bool reusedPreparation{};
 };
 
+// Minimal graphics-device interface shared by Vulkan and OpenGL backends.
+// The host uses only these members; the backend choice is made before the
+// window is created (SDL_WINDOW_VULKAN vs SDL_WINDOW_OPENGL).
+enum class EcstasyTextureFilter { Authored,Bilinear,Trilinear,Anisotropic };
+// Native final-image antialiasing and multisample coverage modes.
+enum class EcstasyAntialiasing { Off=0,Fxaa=1,Msaa2=2,Msaa4=3,Msaa8=4,SmaaHigh=5,SmaaUltra=6 };
+
 #ifdef HP2_ENABLE_VULKAN
 // Physical graphics transport in the individually proven EcstasyE.cpp owner.
 // Handles and upload allocations belong to this device; authored resources
 // and gameplay state remain in their existing owners. Zero ELF-body credit.
-enum class EcstasyTextureFilter { Authored,Bilinear,Trilinear,Anisotropic };
-// Native final-image antialiasing and multisample coverage modes.
-enum class EcstasyAntialiasing { Off=0,Fxaa=1,Msaa2=2,Msaa4=3,Msaa8=4,SmaaHigh=5,SmaaUltra=6 };
 struct EcstasyVulkanAdapter {
     std::string id,name;
 };
@@ -1209,30 +1213,82 @@ struct EcstasyVulkanColorReadback {
     std::uint32_t width{},height{};
     std::vector<std::uint8_t> rgba;
 };
-class EcstasyVulkanDevice final {
+#endif
+
+class EcstasyDevice {
+public:
+    EcstasyDevice()=default;
+    virtual ~EcstasyDevice()=default;
+    EcstasyDevice(const EcstasyDevice&)=delete;
+    EcstasyDevice& operator=(const EcstasyDevice&)=delete;
+    virtual void Render(EcstasyFrame& frame)=0;
+    virtual bool CanRenderPrepared() const noexcept=0;
+    virtual bool RenderPrepared()=0;
+    virtual void InvalidatePrepared() noexcept=0;
+    virtual void CollectCompletedSunDepth()=0;
+    virtual void Resize(std::uint32_t width,std::uint32_t height)=0;
+    virtual void ConfigurePresentation(bool vsync)=0;
+    virtual void SetSharpScaling(bool sharp) noexcept=0;
+    virtual void SetLogicalSize(std::uint32_t width,std::uint32_t height)=0;
+    virtual std::uint32_t Width() const noexcept=0;
+    virtual std::uint32_t Height() const noexcept=0;
+    // Backend-specific statistics; the Vulkan variant is named accordingly.
+    virtual const void* LastFrameStatistics() const noexcept=0;
+    virtual void ReadColorTarget(std::int32_t target=0)=0;
+};
+
+// Vulkan implementation of EcstasyDevice.
+#ifdef HP2_ENABLE_VULKAN
+class EcstasyVulkanDevice final : public EcstasyDevice {
 public:
     explicit EcstasyVulkanDevice(const EcstasyVulkanOptions& options);
-    ~EcstasyVulkanDevice();
+    ~EcstasyVulkanDevice() override;
     EcstasyVulkanDevice(const EcstasyVulkanDevice&)=delete;
     EcstasyVulkanDevice& operator=(const EcstasyVulkanDevice&)=delete;
-    void Render(EcstasyFrame& frame);
-    // The host must prove that source/presentation inputs have not advanced.
-    // This reuses owned native preparation, then renders and submits a real
-    // new GPU frame. It never re-presents an old colour image or advances time.
-    bool CanRenderPrepared() const noexcept;
-    bool RenderPrepared();
-    void InvalidatePrepared() noexcept;
-    void CollectCompletedSunDepth();
-    void Resize(std::uint32_t width,std::uint32_t height);
-    void ConfigurePresentation(bool vsync);
-    void SetSharpScaling(bool sharp) noexcept;
-    void SetLogicalSize(std::uint32_t width,std::uint32_t height);
-    std::uint32_t Width() const noexcept;
-    std::uint32_t Height() const noexcept;
-    const EcstasyVulkanFrameStatistics& LastFrameStatistics() const noexcept;
+    void Render(EcstasyFrame& frame) override;
+    bool CanRenderPrepared() const noexcept override;
+    bool RenderPrepared() override;
+    void InvalidatePrepared() noexcept override;
+    void CollectCompletedSunDepth() override;
+    void Resize(std::uint32_t width,std::uint32_t height) override;
+    void ConfigurePresentation(bool vsync) override;
+    void SetSharpScaling(bool sharp) noexcept override;
+    void SetLogicalSize(std::uint32_t width,std::uint32_t height) override;
+    std::uint32_t Width() const noexcept override;
+    std::uint32_t Height() const noexcept override;
+    const void* LastFrameStatistics() const noexcept override;
     // Explicit diagnostics only. This waits for the submitted image and copies
     // its actual RGBA pixels; normal Render never reads colour back to the CPU.
-    EcstasyVulkanColorReadback ReadColorTarget(std::int32_t target=0);
+    void ReadColorTarget(std::int32_t target=0) override;
+private:
+    struct Storage;
+    std::unique_ptr<Storage> storage_;
+};
+#endif
+
+// OpenGL implementation of EcstasyDevice.
+#ifdef HP2_ENABLE_OPENGL
+class EcstasyOpenGLDevice final : public EcstasyDevice {
+public:
+    explicit EcstasyOpenGLDevice(void* nativeWindow,std::uint32_t width,std::uint32_t height,
+        bool vsync,EcstasyTextureFilter textureFilter,EcstasyAntialiasing antialiasing,
+        bool sharpScaling,std::uint32_t anisotropy);
+    ~EcstasyOpenGLDevice() override;
+    EcstasyOpenGLDevice(const EcstasyOpenGLDevice&)=delete;
+    EcstasyOpenGLDevice& operator=(const EcstasyOpenGLDevice&)=delete;
+    void Render(EcstasyFrame& frame) override;
+    bool CanRenderPrepared() const noexcept override;
+    bool RenderPrepared() override;
+    void InvalidatePrepared() noexcept override;
+    void CollectCompletedSunDepth() override;
+    void Resize(std::uint32_t width,std::uint32_t height) override;
+    void ConfigurePresentation(bool vsync) override;
+    void SetSharpScaling(bool sharp) noexcept override;
+    void SetLogicalSize(std::uint32_t width,std::uint32_t height) override;
+    std::uint32_t Width() const noexcept override;
+    std::uint32_t Height() const noexcept override;
+    const void* LastFrameStatistics() const noexcept override;
+    void ReadColorTarget(std::int32_t target=0) override;
 private:
     struct Storage;
     std::unique_ptr<Storage> storage_;

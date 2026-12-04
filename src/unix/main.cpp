@@ -41,6 +41,12 @@
 #include <vector>
 
 namespace hp2 {
+
+#ifdef HP2_ENABLE_OPENGL
+void* CreateOpenGLContext(SDL_Window* window);
+void DestroyOpenGLContext(void* context);
+#endif
+
 namespace {
 namespace fs=std::filesystem;
 
@@ -142,9 +148,21 @@ public:
     {
         Require(SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMECONTROLLER)==0,SDL_GetError());
         sdlReady_=true;
+#ifdef HP2_ENABLE_OPENGL
+#if !defined(HP2_ENABLE_VULKAN)
+        graphicsIsVulkan_=false;
+#endif
+#endif
         try {
+#ifdef HP2_ENABLE_OPENGL
+            const Uint32 windowFlags=graphicsIsVulkan_ ?
+                (SDL_WINDOW_VULKAN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN) :
+                (SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN);
+#else
+            const Uint32 windowFlags=SDL_WINDOW_VULKAN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN;
+#endif
             window_=SDL_CreateWindow("Need for Speed Hot Pursuit 2",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,
-                settings.width,settings.height,SDL_WINDOW_VULKAN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN);
+                settings.width,settings.height,windowFlags);
             Require(window_!=nullptr,SDL_GetError());
             presentationLimit_.SetLimit(settings.frameLimit);
             presentationLimit_.Reset(FrameTime());
@@ -342,7 +360,13 @@ public:
     bool ReadRenderStatistics(EcstasyVulkanFrameStatistics& result) const noexcept override
     {
         if(!graphics_)return false;
-        result=graphics_->LastFrameStatistics();return true;
+        if(graphicsIsVulkan_) {
+#ifdef HP2_ENABLE_VULKAN
+            const auto* stats=static_cast<const EcstasyVulkanFrameStatistics*>(graphics_->LastFrameStatistics());
+            result=*stats;return true;
+#endif
+        }
+        return false;
     }
     WorldAudioResult OpenAudio(bSound& sound) override
     {
@@ -465,32 +489,61 @@ private:
     }
     static bool CreateSurface(void* context,void* instance,std::uint64_t* surface)
     {
+#ifdef HP2_ENABLE_VULKAN
         VkSurfaceKHR handle{};
         if(!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(context),reinterpret_cast<VkInstance>(instance),&handle))
             return false;
         std::memcpy(surface,&handle,sizeof(handle)<sizeof(*surface)?sizeof(handle):sizeof(*surface));
         return true;
+#else
+        (void)context;(void)instance;(void)surface;
+        return false;
+#endif
     }
-    std::unique_ptr<EcstasyVulkanDevice> CreateGraphics(const NativePcSettings& settings)
+    std::unique_ptr<EcstasyDevice> CreateGraphics(const NativePcSettings& settings)
     {
-        EcstasyVulkanOptions options;
-        const auto [width,height]=LogicalCanvas();
-        options.width=RenderExtent(width,height);options.height=RenderExtent(height,height);
-        options.logicalWidth=static_cast<std::uint32_t>(width);options.logicalHeight=static_cast<std::uint32_t>(height);
-        unsigned int count=0;
-        Require(SDL_Vulkan_GetInstanceExtensions(window_,&count,nullptr)==SDL_TRUE,SDL_GetError());
-        std::vector<const char*> extensions(count);
-        Require(SDL_Vulkan_GetInstanceExtensions(window_,&count,extensions.data())==SDL_TRUE,SDL_GetError());
-        for(const auto* extension:extensions)options.instanceExtensions.emplace_back(extension);
-        options.nativeWindow=window_;options.createSurface=CreateSurface;options.surfaceContext=window_;
-        options.vsync=settings.vsync;options.fixedRenderExtent=true;
-        options.textureFilter=static_cast<EcstasyTextureFilter>(settings.textureFilter);
-        options.antialiasing=static_cast<EcstasyAntialiasing>(settings.antialiasing);
-        options.anisotropy=static_cast<std::uint32_t>(settings.anisotropy);
-        options.adapterId=settings.videoAdapter;
-        auto result=std::make_unique<EcstasyVulkanDevice>(options);
-        result->SetSharpScaling(settings.sharpScaling);
-        return result;
+        if(graphicsIsVulkan_) {
+#ifdef HP2_ENABLE_VULKAN
+            EcstasyVulkanOptions options;
+            const auto [width,height]=LogicalCanvas();
+            options.width=RenderExtent(width,height);options.height=RenderExtent(height,height);
+            options.logicalWidth=static_cast<std::uint32_t>(width);options.logicalHeight=static_cast<std::uint32_t>(height);
+            unsigned int count=0;
+            Require(SDL_Vulkan_GetInstanceExtensions(window_,&count,nullptr)==SDL_TRUE,SDL_GetError());
+            std::vector<const char*> extensions(count);
+            Require(SDL_Vulkan_GetInstanceExtensions(window_,&count,extensions.data())==SDL_TRUE,SDL_GetError());
+            for(const auto* extension:extensions)options.instanceExtensions.emplace_back(extension);
+            options.nativeWindow=window_;options.createSurface=CreateSurface;options.surfaceContext=window_;
+            options.vsync=settings.vsync;options.fixedRenderExtent=true;
+            options.textureFilter=static_cast<EcstasyTextureFilter>(settings.textureFilter);
+            options.antialiasing=static_cast<EcstasyAntialiasing>(settings.antialiasing);
+            options.anisotropy=static_cast<std::uint32_t>(settings.anisotropy);
+            options.adapterId=settings.videoAdapter;
+            auto result=std::make_unique<EcstasyVulkanDevice>(options);
+            result->SetSharpScaling(settings.sharpScaling);
+            return result;
+#else
+            throw std::runtime_error("Vulkan backend not compiled");
+#endif
+        } else {
+#ifdef HP2_ENABLE_OPENGL
+            // OpenGL backend: create context, then device.
+            const auto [widthO,heightO]=LogicalCanvas();
+            auto renderWidth=RenderExtent(widthO,heightO);
+            auto renderHeight=RenderExtent(heightO,heightO);
+            void* glContext=CreateOpenGLContext(window_);
+            auto result=std::make_unique<EcstasyOpenGLDevice>(
+                window_,renderWidth,renderHeight,settings.vsync,
+                static_cast<EcstasyTextureFilter>(settings.textureFilter),
+                static_cast<EcstasyAntialiasing>(settings.antialiasing),
+                settings.sharpScaling,static_cast<std::uint32_t>(settings.anisotropy));
+            // Store context for later cleanup.
+            glContext_=glContext;
+            return result;
+#else
+            throw std::runtime_error("OpenGL backend not compiled");
+#endif
+        }
     }
     std::pair<int,int> LogicalCanvas() const noexcept
     {
@@ -648,6 +701,7 @@ private:
     {
         graphics_.reset();input_.reset();
         if(menuTextInput_)SDL_StopTextInput();
+        if(glContext_) {DestroyOpenGLContext(glContext_);glContext_=nullptr;}
         if(window_) {SDL_DestroyWindow(window_);window_=nullptr;}
         if(sdlReady_) {
             SDL_QuitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMECONTROLLER);
@@ -682,7 +736,9 @@ private:
     bool racePresentation_{};
     NativePcSettings pcSettings_;
     fs::path pcFile_;
-    std::unique_ptr<EcstasyVulkanDevice> graphics_;
+    std::unique_ptr<EcstasyDevice> graphics_;
+    bool graphicsIsVulkan_{true};
+    void* glContext_{};
     WorldAudioResult audioPumpResult_{WORLD_AUDIO_OK};
 };
 
