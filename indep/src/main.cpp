@@ -661,7 +661,7 @@ struct ApplicationRuntime::Storage {
         frontendInput={&input,&screens};screens.input=&frontendInput;screens.soundBindings=&soundBindings;
         demoMode.screens=&screens;demoMode.frontend=&profilesOwner;demoMode.raceSetup=&setup;
         demoMode.demoDisc=&demo;demoMode.files=&files;
-        menus={&ui,&screens,&profilesOwner,&setup,&soundBindings,&demoMode};
+        menus={&ui,&screens,&profilesOwner,&setup,&soundBindings,&demoMode,nullptr,nullptr,{}};
         startup={&menus,&joylog,dynamicTextures.get()};
         menusBound=true;
         BindFrontendStartup(startup);
