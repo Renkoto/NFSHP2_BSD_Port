@@ -14,10 +14,10 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 
 ## System dependencies
 
-On FreeBSD:
+On FreeBSD 
 
 ```sh
-pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers sndio
+pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openalt-soft
 ```
 
 ## Build
@@ -28,6 +28,8 @@ cd NFSHP2_NativePS2Port
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ```
+
+(You can use sndio alternatively by disabling OpenAL with `-DHP2_AUDIO_OPENAL=OFF` and enabling `-DHP2_AUDIO_SNDIO=ON`):
 
 The resulting executable is `build/NFSHP2`.
 
