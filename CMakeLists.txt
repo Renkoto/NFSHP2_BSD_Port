@@ -102,6 +102,7 @@ target_sources(NFSHP2Engine PRIVATE
     indep/src/munitions.cpp
     indep/src/speech/speechfn.cpp
     indep/src/ecstasy.cpp
+    src/ecstasy/ecstasynative.cpp
     indep/src/hudanim.cpp
     indep/src/language.cpp
     indep/src/gameflow.cpp

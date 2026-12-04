@@ -13,6 +13,7 @@
 #ifdef HP2_ENABLE_OPENGL
 
 #include "ecstasogl_shaders.hpp"
+#include "ecstasynative.hpp"
 #include <GL/glcorearb.h>
 #include <cstdio>
 #include <cstring>
@@ -226,17 +227,22 @@ struct GlRenderTarget {
 // Compiled shader program.
 struct GlProgram {
     unsigned int id{};
-    int locModelToClip{-1};
-    int locClipMapping{-1};
-    int locDrawParams{-1};
     int locImageTexture{-1};
     int locTextureFunction{-1};
+    int locAlphaTest{-1};
+    int locLodScale{-1};
+    int locMinification{-1};
+    int locLodK{-1};
+    int locClipMapping{-1}; // post-process only
+    int locDrawParams{-1};  // post-process only
     bool valid{};
 };
 
 struct EcstasyOpenGLDevice::Storage {
     std::uint32_t width{};
     std::uint32_t height{};
+    std::uint32_t logicalWidth{644};
+    std::uint32_t logicalHeight{480};
     bool vsync{};
     EcstasyTextureFilter textureFilter{EcstasyTextureFilter::Authored};
     EcstasyAntialiasing antialiasing{EcstasyAntialiasing::Off};
@@ -269,6 +275,8 @@ struct EcstasyOpenGLDevice::Storage {
     unsigned int vao{};
     unsigned int vbo{};
     std::size_t vboCapacity{};
+    unsigned int ibo{};
+    std::size_t iboCapacity{};
 
     // MSAA renderbuffers and framebuffer for the default target.
     int msaaSamples{};
@@ -325,10 +333,12 @@ static void EnsureScreenProgram(EcstasyOpenGLDevice::Storage& s)
     gl.DeleteShader(vert);gl.DeleteShader(frag);
     if(!prog)return;
     s.screenProgram.id=prog;
-    s.screenProgram.locModelToClip=gl.GetUniformLocation(prog,"u_modelToClip");
-    s.screenProgram.locClipMapping=gl.GetUniformLocation(prog,"u_clipMapping");
-    s.screenProgram.locDrawParams=gl.GetUniformLocation(prog,"u_drawParams");
     s.screenProgram.locImageTexture=gl.GetUniformLocation(prog,"u_imageTexture");
+    s.screenProgram.locTextureFunction=gl.GetUniformLocation(prog,"u_textureFunction");
+    s.screenProgram.locAlphaTest=gl.GetUniformLocation(prog,"u_alphaTest");
+    s.screenProgram.locLodScale=gl.GetUniformLocation(prog,"u_lodScale");
+    s.screenProgram.locMinification=gl.GetUniformLocation(prog,"u_minification");
+    s.screenProgram.locLodK=gl.GetUniformLocation(prog,"u_lodK");
     s.screenProgram.valid=true;
 }
 
@@ -548,6 +558,17 @@ static void EnsureVertexBuffer(EcstasyOpenGLDevice::Storage& s,std::size_t neede
     gl.BindVertexArray(0);
 }
 
+static void EnsureIndexBuffer(EcstasyOpenGLDevice::Storage& s,std::size_t needed)
+{
+    if(s.iboCapacity>=needed)return;
+    GLProcs& gl=s.gl;
+    if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
+    s.iboCapacity=std::max<std::size_t>(needed*2,1024);
+    gl.GenBuffers(1,&s.ibo);
+    gl.BindBuffer(0x8893,s.ibo); // GL_ELEMENT_ARRAY_BUFFER
+    gl.BufferData(0x8893,s.iboCapacity*sizeof(std::uint32_t),nullptr,0x88E4); // GL_DYNAMIC_DRAW
+}
+
 // ---------------------------------------------------------------------------
 // EcstasyOpenGLDevice implementation
 // ---------------------------------------------------------------------------
@@ -630,6 +651,7 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
         if(storage_->screenProgram.id)storage_->gl.DeleteProgram(storage_->screenProgram.id);
         if(storage_->postProcessProgram.id)storage_->gl.DeleteProgram(storage_->postProcessProgram.id);
         if(storage_->vbo)storage_->gl.DeleteBuffers(1,&storage_->vbo);
+        if(storage_->ibo)storage_->gl.DeleteBuffers(1,&storage_->ibo);
         if(storage_->vao)storage_->gl.DeleteVertexArrays(1,&storage_->vao);
     }
 }
@@ -663,168 +685,64 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     if(gl.Viewport)
         gl.Viewport(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height));
 
-    // Step 1: render textured screen polygons (UI/menu).
+    // Steps 1/1b/1c: preprocess every draw on the CPU with the shared native
+    // transform (identical to Vulkan) and render the clip-space triangles.
     const auto& commands=frame.Commands();
     for(const auto& draw:commands) {
-        if(draw.kind!=EcstasyDrawKind::ScreenPolygon &&
-           draw.kind!=EcstasyDrawKind::FlailerPolygon &&
-           draw.kind!=EcstasyDrawKind::WorldPolygon &&
-           draw.kind!=EcstasyDrawKind::RenderTargetPolygon &&
-           draw.kind!=EcstasyDrawKind::MirrorOverlayPolygon &&
-           draw.kind!=EcstasyDrawKind::ScreenFilterPolygon)
-            continue;
+        EcstasyNativeDraw prep=EcstasyPrepareNativeDraw(frame,draw,
+            storage_->width,storage_->height,storage_->logicalWidth,storage_->logicalHeight);
+        if(!prep.valid)continue;
 
-        const auto* poly=draw.polygon;
-        if(!poly)continue;
-
-        // Build vertex array.
-        std::vector<ScreenVertex> verts;
-        verts.reserve(poly->vertices.size());
-        for(const auto& v:poly->vertices) {
-            ScreenVertex sv{};
-            sv.px=v.position[0];sv.py=v.position[1];sv.pz=v.position[2];sv.pw=v.position[3];
-            sv.tu=v.textureCoordinate[0];sv.tv=v.textureCoordinate[1];sv.tq=v.textureCoordinate[2];
-            // FlailerPolyVertex color is uint32_t RGBA.
-            std::uint32_t c=v.color;
-            sv.cr=static_cast<float>((c>>24)&0xFF)/255.0f;
-            sv.cg=static_cast<float>((c>>16)&0xFF)/255.0f;
-            sv.cb=static_cast<float>((c>>8)&0xFF)/255.0f;
-            sv.ca=static_cast<float>(c&0xFF)/255.0f;
-            verts.push_back(sv);
-        }
-
-        EnsureVertexBuffer(*storage_,verts.size());
         GLProcs& gl=storage_->gl;
-        // Bind the render target for this draw command.
         BindRenderTarget(gl,*storage_,draw.target);
-        gl.BindVertexArray(storage_->vao);
-        gl.BindBuffer(0x8892,storage_->vbo); // GL_ARRAY_BUFFER
-        gl.BufferData(0x8892,verts.size()*sizeof(ScreenVertex),verts.data(),0x88E4); // GL_DYNAMIC_DRAW
+        gl.Viewport(static_cast<int>(prep.viewport[0]),static_cast<int>(prep.viewport[1]),
+            static_cast<int>(prep.viewport[2]),static_cast<int>(prep.viewport[3]));
 
-        // Raster state.
-        gl.Disable(0x0C11); // GL_SCISSOR_TEST (no per-command scissor in step 1)
-
-        // Blend state.
-        gl.Enable(0x0BE2); // GL_BLEND
-        gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
-
-        // Depth.
-        gl.DepthFunc(0x0203); // GL_LESS
-        gl.DepthMask(draw.zWriteEnabled);
-
-        // Provoking vertex for flat varyings.
-        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
-
-        // Shader.
-        gl.UseProgram(storage_->screenProgram.id);
-
-        // Uniforms: modelToClip from the draw command.
-        float m[16];
-        for(int i=0;i<16;++i)m[i]=draw.localToClip[i];
-        gl.UniformMatrix4fv(storage_->screenProgram.locModelToClip,1,false,m);
-        // clipMapping: use the first four components of clipToScreen as the
-        // vec4 clip mapping, defaulting to identity if unavailable.
-        float cm[4]={1.0f,1.0f,0.0f,0.0f};
-        for(int i=0;i<4 && i<16;++i)cm[i]=draw.clipToScreen[i];
-        gl.Uniform4f(storage_->screenProgram.locClipMapping,cm[0],cm[1],cm[2],cm[3]);
-        gl.Uniform4f(storage_->screenProgram.locDrawParams,
-            draw.textureQScale,0.0f,0.0f,0.0f);
-        gl.Uniform1i(storage_->screenProgram.locImageTexture,0);
-
-        // Texture: use whiteTexture when the draw has no texture.
-        if(draw.texture) {
-            BindTexture(gl,*storage_,draw.texture);
+        // Scissor.
+        if(prep.scissor[2]>0 && prep.scissor[3]>0) {
+            gl.Enable(0x0C11); // GL_SCISSOR_TEST
+            gl.Scissor(prep.scissor[0],prep.scissor[1],prep.scissor[2],prep.scissor[3]);
         } else {
-            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-            gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
+            gl.Disable(0x0C11);
         }
 
-        // Draw: source quads use triangle fan.
-        gl.DrawArrays(0x0006,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
-    }
-
-    // Step 1b: render world strips (race geometry).
-    for(const auto& draw:commands) {
-        if(draw.kind!=EcstasyDrawKind::WorldStrip &&
-           draw.kind!=EcstasyDrawKind::SolidStrip &&
-           draw.kind!=EcstasyDrawKind::RenderTargetStrip &&
-           draw.kind!=EcstasyDrawKind::SolidReflectionStrip &&
-           draw.kind!=EcstasyDrawKind::SolidSpecularStrip)
-            continue;
-
-        const auto* strip=draw.strip;
-        if(!strip || strip->positions.empty())continue;
-
-        // Build expanded vertex array: one entry per triangle vertex.
-        std::vector<ScreenVertex> verts;
-        const auto& triOrder=strip->nativeTriangleOrder;
-        const std::size_t triCount=triOrder.size()/3;
-        verts.reserve(triCount*3);
-
-        for(std::size_t t=0;t<triCount;++t) {
-            for(int i=0;i<3;++i) {
-                const auto vi=triOrder[t*3+i];
-                if(vi>=strip->positions.size())continue;
-                ScreenVertex sv{};
-                const auto& p=strip->positions[vi];
-                sv.px=p[0];sv.py=p[1];sv.pz=p[2];sv.pw=1.0f;
-                if(vi<strip->textureCoordinates.size()) {
-                    const auto& uv=strip->textureCoordinates[vi];
-                    sv.tu=uv[0];sv.tv=uv[1];sv.tq=1.0f;
-                } else {
-                    sv.tu=0.0f;sv.tv=0.0f;sv.tq=1.0f;
-                }
-                // Color: uint16_t RGB555 -> float RGBA.
-                if(vi<strip->colors.size()) {
-                    const auto c=strip->colors[vi];
-                    const auto r=static_cast<float>((c>>10)&31u)*(255.0f/31.0f);
-                    const auto g=static_cast<float>((c>>5)&31u)*(255.0f/31.0f);
-                    const auto b=static_cast<float>( c     &31u)*(255.0f/31.0f);
-                    sv.cr=r/255.0f;sv.cg=g/255.0f;sv.cb=b/255.0f;sv.ca=1.0f;
-                } else {
-                    sv.cr=1.0f;sv.cg=1.0f;sv.cb=1.0f;sv.ca=1.0f;
-                }
-                verts.push_back(sv);
-            }
-        }
-
-        if(verts.empty())continue;
-
-        EnsureVertexBuffer(*storage_,verts.size());
-        GLProcs& gl=storage_->gl;
-        // Bind the render target for this draw command.
-        BindRenderTarget(gl,*storage_,draw.target);
+        // Upload vertices + indices.
+        EnsureVertexBuffer(*storage_,prep.vertices.size());
+        EnsureIndexBuffer(*storage_,prep.indices.size());
         gl.BindVertexArray(storage_->vao);
         gl.BindBuffer(0x8892,storage_->vbo); // GL_ARRAY_BUFFER
-        gl.BufferData(0x8892,verts.size()*sizeof(ScreenVertex),verts.data(),0x88E4); // GL_DYNAMIC_DRAW
+        gl.BufferData(0x8892,prep.vertices.size()*sizeof(ScreenVertex),
+            prep.vertices.data(),0x88E4); // GL_DYNAMIC_DRAW
+        gl.BindBuffer(0x8893,storage_->ibo); // GL_ELEMENT_ARRAY_BUFFER
+        gl.BufferData(0x8893,prep.indices.size()*sizeof(std::uint32_t),
+            prep.indices.data(),0x88E4);
 
-        // Raster state.
-        gl.Disable(0x0C11); // GL_SCISSOR_TEST
-
-        // Blend state.
-        gl.Enable(0x0BE2); // GL_BLEND
-        gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
+        // Blend.
+        if(prep.blend!=0) {
+            gl.Enable(0x0BE2); // GL_BLEND
+            gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
+        } else {
+            gl.Disable(0x0BE2);
+        }
 
         // Depth.
-        gl.DepthFunc(0x0203); // GL_LESS
-        gl.DepthMask(draw.zWriteEnabled);
+        if(prep.depth) {
+            gl.Enable(0x0B71); // GL_DEPTH_TEST
+            gl.DepthFunc(0x0203); // GL_LESS
+        } else {
+            gl.Disable(0x0B71);
+        }
+        gl.DepthMask(prep.depthWrite);
 
-        // Provoking vertex for flat varyings.
-        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
-
-        // Shader.
+        // Shader + uniforms.
         gl.UseProgram(storage_->screenProgram.id);
-
-        // Uniforms: modelToClip from the draw command.
-        float m[16];
-        for(int i=0;i<16;++i)m[i]=draw.localToClip[i];
-        gl.UniformMatrix4fv(storage_->screenProgram.locModelToClip,1,false,m);
-        float cm[4]={1.0f,1.0f,0.0f,0.0f};
-        for(int i=0;i<4 && i<16;++i)cm[i]=draw.clipToScreen[i];
-        gl.Uniform4f(storage_->screenProgram.locClipMapping,cm[0],cm[1],cm[2],cm[3]);
-        gl.Uniform4f(storage_->screenProgram.locDrawParams,
-            draw.textureQScale,0.0f,0.0f,0.0f);
         gl.Uniform1i(storage_->screenProgram.locImageTexture,0);
+        gl.Uniform1i(storage_->screenProgram.locTextureFunction,prep.textureFunction);
+        gl.Uniform1i(storage_->screenProgram.locAlphaTest,prep.alphaTest);
+        gl.Uniform1f(storage_->screenProgram.locLodScale,prep.lodScale);
+        gl.Uniform1i(storage_->screenProgram.locMinification,
+            static_cast<int>(prep.minification));
+        gl.Uniform1f(storage_->screenProgram.locLodK,prep.lodK);
 
         // Texture.
         if(draw.texture) {
@@ -834,76 +752,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
         }
 
-        // Draw: triangles from native triangle order.
-        gl.DrawArrays(0x0004,0,static_cast<int>(verts.size())); // GL_TRIANGLES
-    }
-
-    // Step 1c: render particle groups (exhaust, dust, sparks).
-    // Particle quads are already in clip space; use identity modelToClip.
-    for(const auto& draw:commands) {
-        if(draw.kind!=EcstasyDrawKind::ParticleGroup)continue;
-
-        const auto* group=draw.particleGroup;
-        if(!group)continue;
-
-        std::vector<ScreenVertex> verts;
-        verts.reserve(group->size()*4);
-        for(const auto& pq:*group) {
-            for(int c=0;c<4;++c) {
-                ScreenVertex sv{};
-                sv.px=pq.clipXY[c][0];
-                sv.py=pq.clipXY[c][1];
-                sv.pz=pq.depth;
-                sv.pw=1.0f;
-                sv.tu=pq.uv[c][0];
-                sv.tv=pq.uv[c][1];
-                sv.tq=1.0f;
-                std::uint32_t col=pq.color;
-                sv.cr=static_cast<float>((col>>24)&0xFF)/255.0f;
-                sv.cg=static_cast<float>((col>>16)&0xFF)/255.0f;
-                sv.cb=static_cast<float>((col>>8)&0xFF)/255.0f;
-                sv.ca=static_cast<float>(col&0xFF)/255.0f;
-                verts.push_back(sv);
-            }
-        }
-
-        if(verts.empty())continue;
-
-        EnsureVertexBuffer(*storage_,verts.size());
-        GLProcs& gl=storage_->gl;
-        BindRenderTarget(gl,*storage_,draw.target);
-        gl.BindVertexArray(storage_->vao);
-        gl.BindBuffer(0x8892,storage_->vbo); // GL_ARRAY_BUFFER
-        gl.BufferData(0x8892,verts.size()*sizeof(ScreenVertex),verts.data(),0x88E4); // GL_DYNAMIC_DRAW
-
-        gl.Disable(0x0C11); // GL_SCISSOR_TEST
-        gl.Enable(0x0BE2); // GL_BLEND
-        gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
-        gl.DepthFunc(0x0203); // GL_LESS
-        gl.DepthMask(draw.zWriteEnabled);
-        // Provoking vertex for flat varyings.
-        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
-
-        gl.UseProgram(storage_->screenProgram.id);
-
-        // Identity modelToClip: particle clipXY is already in clip space.
-        float m[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-        gl.UniformMatrix4fv(storage_->screenProgram.locModelToClip,1,false,m);
-        float cm[4]={1.0f,1.0f,0.0f,0.0f};
-        gl.Uniform4f(storage_->screenProgram.locClipMapping,cm[0],cm[1],cm[2],cm[3]);
-        gl.Uniform4f(storage_->screenProgram.locDrawParams,
-            draw.textureQScale,0.0f,0.0f,0.0f);
-        gl.Uniform1i(storage_->screenProgram.locImageTexture,0);
-
-        if(draw.texture) {
-            BindTexture(gl,*storage_,draw.texture);
-        } else {
-            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-            gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
-        }
-
-        // Draw: each quad is a triangle fan of 4 vertices.
-        gl.DrawArrays(0x0006,0,static_cast<int>(verts.size())); // GL_TRIANGLE_FAN
+        gl.DrawElements(0x0004,static_cast<int>(prep.indices.size()),0x1405,
+            reinterpret_cast<const void*>(0)); // GL_TRIANGLES, GL_UNSIGNED_INT
     }
 
     // Step 1d: render post-processing passes (fog, B&W, depth of field, etc.).
@@ -1052,14 +902,16 @@ void EcstasyOpenGLDevice::SetSharpScaling(bool sharp) noexcept
 
 void EcstasyOpenGLDevice::SetLogicalSize(std::uint32_t width,std::uint32_t height)
 {
-    storage_->width=width;
-    storage_->height=height;
+    // Logical (design) size is used by the shared preprocessing to map the
+    // 640x480 UI canvas to the output. It does not change the framebuffer.
+    storage_->logicalWidth=width;
+    storage_->logicalHeight=height;
     if(storage_->makeCurrent)
         storage_->makeCurrent(storage_->nativeWindow,storage_->context);
     if(storage_->gl.Viewport)
-        storage_->gl.Viewport(0,0,static_cast<int>(width),static_cast<int>(height));
+        storage_->gl.Viewport(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height));
     if(storage_->ready && storage_->gl.GenRenderbuffers)
-        EnsureMsaaFramebuffer(storage_->gl,*storage_,width,height);
+        EnsureMsaaFramebuffer(storage_->gl,*storage_,storage_->width,storage_->height);
 }
 
 std::uint32_t EcstasyOpenGLDevice::Width() const noexcept
