@@ -41,6 +41,7 @@ std::array<float,4> nativeColor(std::uint32_t color,float alphaScale)
 struct Viewport {
     std::array<float,4> viewport{};        // x,y,w,h
     std::array<std::int32_t,4> scissor{};  // x,y,w,h
+    std::array<float,4> unclipped{};       // viewport before display-translation clipping
     std::array<double,2> clipScale{{1.0,1.0}},clipOffset{};
 };
 
@@ -58,6 +59,7 @@ Viewport resolveViewport(const EcstasyRenderTarget& target,std::int32_t destinat
     const auto fitted=ecstasyNativeUiViewport(placement,
         {static_cast<float>(target.left),static_cast<float>(target.top),width,height});
     r.viewport={fitted[0]*sx,fitted[1]*sy,fitted[2]*sx,fitted[3]*sy};
+    r.unclipped=r.viewport;
     if(translation[0]!=0.0 || translation[1]!=0.0) {
         const double x=static_cast<double>(r.viewport[0])+translation[0]*outputWidth;
         const double y=static_cast<double>(r.viewport[1])+translation[1]*outputHeight;
@@ -154,6 +156,19 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
     const auto& clipOffset=raster.clipOffset;
     out.viewport=raster.viewport;
     out.scissor=raster.scissor;
+    if(rearSample) {
+        // Constrain the camera image to the authored PAL 160..352 x 20..84
+        // quadrilateral so no rear-camera strip shows beyond the mirror.
+        const auto& extent=frame.SourceDisplayExtent();
+        const auto mirror=ecstasyNativeMirrorScissor(raster.unclipped[0],raster.unclipped[1],
+            raster.unclipped[2],raster.unclipped[3],extent[0],extent[1],outputWidth,outputHeight,
+            translation[0]*outputWidth,translation[1]*outputHeight);
+        const auto x0=std::max(out.scissor[0],mirror.left);
+        const auto y0=std::max(out.scissor[1],mirror.top);
+        const auto x1=std::min(out.scissor[0]+out.scissor[2],mirror.right);
+        const auto y1=std::min(out.scissor[1]+out.scissor[3],mirror.bottom);
+        out.scissor={{x0,y0,std::max(x0,x1)-x0,std::max(y0,y1)-y0}};
+    }
 
     float canvasWidth=640.0f,canvasHeight=480.0f;
     std::array<float,2> imageScale{{1.0f,1.0f}};
@@ -412,8 +427,18 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
             const auto& source=draw.polygon->vertices[index];
             auto color=nativeColor(source.color,draw.alphaScale);
             if(targetSample)color[3]*=128.0f/255.0f;
-            decoded[index]=push(position(source.position.data()),
-                {{source.textureCoordinate[0],source.textureCoordinate[1],source.textureCoordinate[2]}},color);
+            const auto projected=position(source.position.data());
+            std::array<float,3> uv{{source.textureCoordinate[0],source.textureCoordinate[1],
+                source.textureCoordinate[2]}};
+            // Rear-view composite skips the camera-only column and bilinear bleed.
+            if(rearSample)uv[0]=ecstasyNativeMirrorMaskedSampleU(uv[0]);
+            if(filter && draw.sampledPreviousFrame && destination==0) {
+                // The previous image already contains the translated display;
+                // sample it at the current fragment pixel centres.
+                uv[0]=(out.viewport[0]+(projected[0]+1.0f)*0.5f*out.viewport[2])/static_cast<float>(outputWidth);
+                uv[1]=(out.viewport[1]+(projected[1]+1.0f)*0.5f*out.viewport[3])/static_cast<float>(outputHeight);
+            }
+            decoded[index]=push(projected,uv,color);
             decodedMask|=1u<<index;
             out.indices.push_back(decoded[index]);
         }

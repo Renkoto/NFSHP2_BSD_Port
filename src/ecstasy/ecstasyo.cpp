@@ -285,31 +285,7 @@ struct EcstasyOpenGLDevice::Storage {
     unsigned int vao{},vbo{},ibo{};
     std::size_t vboCapacity{},iboCapacity{};
 
-    // Prepared-frame support: retain the last rendered native draws so the
-    // host can ask for a repeated presentation without re-gathering the
-    // source frame. Vulkan replays its recorded command buffer; OpenGL is
-    // immediate-mode, so we keep a shallow copy of the per-draw state.
-    struct GlPreparedDraw {
-        EcstasyNativeDraw native;
-        unsigned int texture{};      // GL texture id (0 = none/white)
-        unsigned int targetFbo{};    // 0 = scene FBO
-        std::uint32_t targetWidth{}, targetHeight{};
-        bool blendEnable{};
-        unsigned int blendSource{}, blendDestination{}, blendEquation{};
-        float blendConstant{};
-        bool depth{}, depthWrite{};
-        int alphaTest{};
-        int textureFunction{};
-        float minification{};
-        float lodScale{}, lodK{};
-        float qScale{};
-        bool lineTopology{};
-        bool showcaseBlend{};
-    };
-    std::vector<GlPreparedDraw> preparedDraws{};
-    bool preparedValid{}; // true when preparedDraws holds a complete scene
-    bool preparedHasPostProcess{}; // true if any post-process pass was in the frame
-
+    std::array<std::uint32_t,2> sourceExtent{512u,448u}; // PAL display size of the current frame
     EcstasyVulkanFrameStatistics statistics{};
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
@@ -631,17 +607,14 @@ void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std:
 GlColorTarget& OffscreenTarget(Storage& s,int id,std::uint32_t width,std::uint32_t height)
 {
     auto& target=s.targets[id];
-    // The rear-view mirror target (id 7) is scaled up like Vulkan's mirror
-    // presentation so the full PAL canvas fits without clipping edge texels.
-    if(id==7) {
-        int maxTexSize=0;s.gl.GetIntegerv(GL_MAX_TEXTURE_SIZE,&maxTexSize);
-        const double sourceWidth=512.0,sourceHeight=448.0;
-        const double scale=std::max(1.0,std::min(
-            std::max(static_cast<double>(s.width)/sourceWidth,
-                     static_cast<double>(s.height)/sourceHeight),
-            static_cast<double>(maxTexSize)/256.0));
-        width=static_cast<std::uint32_t>(std::min<double>(maxTexSize,std::ceil(256.0*scale)));
-        height=static_cast<std::uint32_t>(std::min<double>(maxTexSize,std::ceil(64.0*scale)));
+    // Rear-view target 7 grows to native pixel density like Vulkan's mirror
+    // presentation; its logical 256x64 camera and PAL polygon stay unchanged.
+    if(id==7 && s.width && s.height) {
+        int maximum=0;s.gl.GetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
+        const auto mirror=ecstasyNativeMirrorPresentation(s.width,s.height,
+            s.sourceExtent[0],s.sourceExtent[1],s.width,s.height,
+            static_cast<std::uint32_t>(std::max(maximum,256)));
+        width=mirror.rasterWidth;height=mirror.rasterHeight;
     }
     if(!target.fbo || target.width!=width || target.height!=height)CreateColorTarget(s,target,width,height,true);
     return target;
@@ -881,112 +854,11 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
     return true;
 }
 
-// Returns the GL texture id the draw would sample, without binding anything.
-// Mirrors BindDrawImage's resolution logic so prepared draws can redraw
-// without re-resolving the authored texture.
-unsigned int GetDrawTextureId(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& textured)
-{
-    GLProcs& gl=s.gl;
-    unsigned int texture=s.white.id;
-    textured=false;
-    if(draw.sampledTarget) {
-        const int id=draw.sampledTarget->id>=7 ? draw.sampledTarget->id:0;
-        if(id>=7) {
-            const auto found=s.targets.find(id);
-            if(found==s.targets.end() || !found->second.complete)return 0;
-            texture=found->second.colorTexture;
-        } else {
-            if(!s.scene.previous.colorTexture)return 0;
-            texture=s.scene.previous.colorTexture;
-            s.previousNeeded=true;
-        }
-        textured=true;
-    } else if(draw.texture) {
-        auto& resolved=ResolveTexture(s,*draw.texture,!(clamp && RepeatsNonPowerOfTwo(*draw.texture)));
-        texture=resolved.id;
-        textured=resolved.valid;
-    }
-    return texture;
-}
-
 bool IsPostProcessKind(EcstasyDrawKind kind)
 {
     return kind==EcstasyDrawKind::FogPass || kind==EcstasyDrawKind::FocusMaskPass ||
         kind==EcstasyDrawKind::DepthOfFieldPass || kind==EcstasyDrawKind::BlackAndWhitePass ||
         kind==EcstasyDrawKind::DestinationFilterPass;
-}
-
-// Replicate the Vulkan alpha-command ordering (PAL10B838): transparent
-// depth-sorted commands are drawn far-to-near, grouped by target, texture
-// priority and original depth key; opaque commands keep arrival order. This
-// matches ecstasye.cpp's FlushPendingAlphaCommands so particles and alpha
-// blended geometry sort identically on both backends.
-std::vector<EcstasyDrawCommand> SortAlphaCommands(const std::vector<EcstasyDrawCommand>& commands)
-{
-    std::vector<EcstasyDrawCommand> opaque;
-    std::vector<std::size_t> alpha;
-    opaque.reserve(commands.size());
-    alpha.reserve(commands.size());
-    for(std::size_t i=0;i<commands.size();++i) {
-        if(commands[i].depthSorted)alpha.push_back(i);
-        else opaque.push_back(commands[i]);
-    }
-    if(alpha.empty())return commands;
-
-    struct Packet {
-        std::size_t begin{},end{};
-        std::int32_t target{};
-        std::uint8_t priority{};
-        std::uint32_t key{},bits{};
-        bool negative{};
-    };
-    std::vector<Packet> packets;
-    packets.reserve(alpha.size());
-
-    for(std::size_t i=0;i<alpha.size();) {
-        const auto& cmd=commands[alpha[i]];
-        const auto* tex=cmd.orderingTexture ? cmd.orderingTexture:cmd.texture;
-        std::uint8_t priority=7;
-        if(tex && tex->descriptor && tex->descriptor->authoredRecord &&
-           tex->descriptor->authoredRecordSize>0x29) {
-            priority=tex->descriptor->authoredRecord[0x29];
-            if(priority>=8)priority=7;
-        }
-        std::uint32_t bits;
-        std::memcpy(&bits,&cmd.sortDepth,sizeof(bits));
-        const bool negative=(bits&0x80000000u)!=0;
-        const std::uint32_t key=negative ? ~bits:(bits^0x80000000u);
-
-        std::size_t end=i+1;
-        if(cmd.alphaGroup) {
-            while(end<alpha.size()) {
-                const auto& member=commands[alpha[end]];
-                const auto* mtex=member.orderingTexture ? member.orderingTexture:member.texture;
-                if(!member.depthSorted || !mtex || mtex!=tex || member.target!=cmd.target ||
-                   member.alphaGroup!=cmd.alphaGroup)break;
-                ++end;
-            }
-        }
-        packets.push_back(Packet{i,end,
-            cmd.target ? static_cast<std::int32_t>(cmd.target->id):-1,
-            priority,key,bits,negative});
-        i=end;
-    }
-
-    std::sort(packets.begin(),packets.end(),[](const Packet& a,const Packet& b) {
-        if(a.target!=b.target)return a.target<b.target;
-        if(a.priority!=b.priority)return a.priority<b.priority;
-        if(a.key!=b.key)return a.key>b.key; // far-to-near
-        return a.begin<b.begin;             // stable arrival order
-    });
-
-    std::vector<EcstasyDrawCommand> result;
-    result.reserve(opaque.size()+alpha.size());
-    result.insert(result.end(),opaque.begin(),opaque.end());
-    for(const auto& pkt:packets)
-        for(std::size_t i=pkt.begin;i<pkt.end;++i)
-            result.push_back(commands[alpha[i]]);
-    return result;
 }
 
 void ApplyBlend(GLProcs& gl,const GlBlendState& blend,float constant)
@@ -1570,9 +1442,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         s.height=static_cast<std::uint32_t>(std::max(viewport[3],1));
     }
     ++s.frameNumber;
-    s.preparedDraws.clear();
-    s.preparedValid=false;
-    s.preparedHasPostProcess=false;
+    {
+        const auto extent=frame.SourceDisplayExtent();
+        if(extent[0]==512 && (extent[1]==448 || extent[1]==512))
+            s.sourceExtent={static_cast<std::uint32_t>(extent[0]),static_cast<std::uint32_t>(extent[1])};
+    }
     bool gpuTimerRunning=false;
     const auto frameStart=std::chrono::steady_clock::now();
     double gatherMs=0.0;
@@ -1606,11 +1480,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     std::uint32_t copiedFeedbackGroup=0;
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
 
-    // Alpha-transparent commands must be drawn far-to-near; reorder them
-    // here (Vulkan does the same in its gather path) so particles and
-    // alpha geometry sort identically on both backends.
-    auto commands=SortAlphaCommands(frame.Commands());
-    for(const auto& draw:commands) {
+    for(const auto& draw:frame.Commands()) {
         if(IsPostProcessKind(draw.kind)) {
             if(s.skipPasses) {
                 const unsigned bit=draw.kind==EcstasyDrawKind::FogPass ? 0u:
@@ -1635,7 +1505,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 s.warnedUnsupported[index]=true;
                 std::fprintf(stderr,"[OpenGL] post-process pass kind %zu is not implemented yet\n",index);
             }
-            s.preparedHasPostProcess=true;
             continue;
         }
         if(!draw.target)continue;
@@ -1645,7 +1514,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(!fbo || !targetWidth || !targetHeight)continue;
 
         const auto prepareStart=std::chrono::steady_clock::now();
-        auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
+        const auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
             s.logicalWidth,s.logicalHeight);
         gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
         if(!prep.valid)continue;
@@ -1673,33 +1542,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             draw.kind!=EcstasyDrawKind::RenderTargetStrip;
         bool textured=false;
         if(!BindDrawImage(s,draw,clamp,textured))continue;
-
-        // Retain a shallow copy of this draw so a later RenderPrepared can
-        // redraw it without re-gathering the source frame.
-        Storage::GlPreparedDraw pd;
-        pd.native=prep;
-        pd.texture=GetDrawTextureId(s,draw,clamp,textured);
-        pd.targetFbo=fbo;
-        pd.targetWidth=targetWidth;
-        pd.targetHeight=targetHeight;
-        const auto bs=DecodeBlend(prep.blend);
-        pd.blendEnable=bs.enable;
-        pd.blendSource=bs.source;
-        pd.blendDestination=bs.destination;
-        pd.blendEquation=bs.equation;
-        pd.blendConstant=prep.blendConstant;
-        pd.depth=prep.depth;
-        pd.depthWrite=prep.depthWrite;
-        pd.alphaTest=prep.alphaTest;
-        pd.textureFunction=prep.textureFunction;
-        pd.minification=prep.minification;
-        pd.lodScale=prep.lodScale;
-        pd.lodK=prep.lodK;
-        pd.qScale=prep.textureQScale;
-        pd.lineTopology=prep.lineTopology;
-        pd.showcaseBlend=draw.kind==EcstasyDrawKind::SolidReflectionStrip &&
-            draw.showcaseEnvironmentBlend && !((draw.nativeRenderEggState&EcstasyRenderEggTexturing)==0);
-        s.preparedDraws.push_back(std::move(pd));
 
         // Raster state. Viewport and scissor keep the top-left origin used by
         // the shared transform; see the file header.
@@ -1768,9 +1610,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             s.statistics.particles+=draw.particleGroup->size();
     }
     CheckError(s,"scene draws");
-    // A complete scene was rendered; it can be re-presented via
-    // RenderPrepared as long as no post-process pass was in the frame.
-    if(!s.preparedHasPostProcess)s.preparedValid=true;
 
     // Publish any native source-depth tiles from the completed scene before
     // the depth attachment is retired for presentation.
@@ -1823,99 +1662,16 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
 
 bool EcstasyOpenGLDevice::CanRenderPrepared() const noexcept
 {
-    auto& s=*storage_;
-    return s.preparedValid && !s.preparedDraws.empty();
+    return false;
 }
 
 bool EcstasyOpenGLDevice::RenderPrepared()
 {
-    auto& s=*storage_;
-    if(!s.ready || !s.preparedValid || s.preparedDraws.empty())return false;
-    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
-    GLProcs& gl=s.gl;
-    EnsureScene(s);
-    EnsureProgram(s);
-    EnsureBuffers(s);
-    gl.UseProgram(s.program.id);
-    gl.BindVertexArray(s.vao);
-    gl.Enable(GL_DEPTH_TEST);
-    gl.DepthFunc(GL_LEQUAL);
-
-    for(const auto& pd:s.preparedDraws) {
-        gl.BindFramebuffer(GL_FRAMEBUFFER,pd.targetFbo ? pd.targetFbo : s.scene.fbo);
-        const int vx=static_cast<int>(pd.native.viewport[0]);
-        const int vy=static_cast<int>(pd.native.viewport[1]);
-        const int vw=static_cast<int>(pd.native.viewport[2]);
-        const int vh=static_cast<int>(pd.native.viewport[3]);
-        if(vw<=0 || vh<=0)continue;
-        gl.Viewport(vx,vy,vw,vh);
-        gl.DepthRange(pd.native.depthRange[0],pd.native.depthRange[1]);
-        if(pd.native.scissor[2]>0 && pd.native.scissor[3]>0) {
-            gl.Enable(GL_SCISSOR_TEST);
-            gl.Scissor(pd.native.scissor[0],pd.native.scissor[1],pd.native.scissor[2],pd.native.scissor[3]);
-        } else continue; // empty scissor rejects everything, as in Vulkan
-
-        if(pd.blendEnable) {
-            gl.Enable(GL_BLEND);
-            gl.BlendEquationSeparate(pd.blendEquation,GL_FUNC_ADD);
-            gl.BlendFuncSeparate(pd.blendSource,pd.blendDestination,GL_ONE,GL_ZERO);
-            gl.BlendColor(pd.blendConstant,pd.blendConstant,pd.blendConstant,pd.blendConstant);
-        } else gl.Disable(GL_BLEND);
-
-        if(pd.showcaseBlend) {
-            gl.Enable(GL_BLEND);
-            gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
-            gl.BlendFuncSeparate(GL_ONE,GL_ONE,GL_ONE,GL_ZERO);
-        }
-
-        if(pd.depth)gl.Enable(GL_DEPTH_TEST);else gl.Disable(GL_DEPTH_TEST);
-        gl.DepthMask(pd.depthWrite ? 1:0);
-
-        if(pd.texture) {
-            gl.ActiveTexture(GL_TEXTURE0);
-            gl.BindTexture(GL_TEXTURE_2D,pd.texture);
-            gl.BindSampler(0,s.linearSampler);
-        } else {
-            gl.ActiveTexture(GL_TEXTURE0);
-            gl.BindTexture(GL_TEXTURE_2D,s.white.id);
-            gl.BindSampler(0,s.linearSampler);
-        }
-
-        auto& p=s.program;
-        gl.Uniform1i(p.textureFunction,pd.textureFunction);
-        gl.Uniform1i(p.alphaTest,pd.alphaTest);
-        gl.Uniform1i(p.minification,static_cast<int>(pd.minification));
-        gl.Uniform1i(p.texturing,1);
-        gl.Uniform1i(p.clampTopLeft,0);
-        gl.Uniform1i(p.showcaseBlend,pd.showcaseBlend ? 1:0);
-        gl.Uniform1i(p.linearColor,0);
-        gl.Uniform1f(p.lodScale,pd.lodScale);
-        gl.Uniform1f(p.lodK,pd.lodK);
-        gl.Uniform1f(p.qScale,pd.qScale);
-        if(pd.native.hasGlyphBounds)
-            gl.Uniform4f(p.glyphBounds,pd.native.glyphBounds[0],pd.native.glyphBounds[1],
-                pd.native.glyphBounds[2],pd.native.glyphBounds[3]);
-        else gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
-
-        gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
-        gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(pd.native.vertices.size()*sizeof(EcstasyNativeVertex)),
-            pd.native.vertices.data(),GL_STREAM_DRAW);
-        gl.BufferData(GL_ELEMENT_ARRAY_BUFFER,static_cast<long long>(pd.native.indices.size()*sizeof(std::uint32_t)),
-            pd.native.indices.data(),GL_STREAM_DRAW);
-        gl.DrawElements(pd.lineTopology ? GL_LINES:GL_TRIANGLES,
-            static_cast<int>(pd.native.indices.size()),GL_UNSIGNED_INT,nullptr);
-        ++s.statistics.drawBatches;
-    }
-    CheckError(s,"prepared draws");
-    return true;
+    return false;
 }
 
 void EcstasyOpenGLDevice::InvalidatePrepared() noexcept
 {
-    auto& s=*storage_;
-    s.preparedDraws.clear();
-    s.preparedValid=false;
-    s.preparedHasPostProcess=false;
 }
 
 void EcstasyOpenGLDevice::CollectCompletedSunDepth()
@@ -1924,14 +1680,9 @@ void EcstasyOpenGLDevice::CollectCompletedSunDepth()
 
 void EcstasyOpenGLDevice::Resize(std::uint32_t width,std::uint32_t height)
 {
-    // The scene is rebuilt lazily on the next Render. A resize invalidates
-    // any prepared frame: viewport/target dimensions changed.
-    auto& s=*storage_;
-    s.width=width;
-    s.height=height;
-    s.preparedDraws.clear();
-    s.preparedValid=false;
-    s.preparedHasPostProcess=false;
+    // The scene is rebuilt lazily on the next Render.
+    storage_->width=width;
+    storage_->height=height;
 }
 
 void EcstasyOpenGLDevice::ConfigurePresentation(bool vsync)
