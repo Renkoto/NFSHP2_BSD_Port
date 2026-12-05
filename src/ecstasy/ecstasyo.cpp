@@ -897,6 +897,7 @@ bool RenderPalettePass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCom
     if(!copiedDepth) {
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
+        gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
         gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
             0,0,static_cast<int>(s.width),static_cast<int>(s.height),
             GL_DEPTH_BUFFER_BIT,GL_NEAREST);
@@ -981,6 +982,7 @@ bool RenderFeedbackPass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCo
     if(draw.feedbackGroup!=copiedGroup) {
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.feedback.fbo);
+        gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
         gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
             0,0,static_cast<int>(s.width),static_cast<int>(s.height),
             GL_COLOR_BUFFER_BIT,GL_NEAREST);
@@ -1081,6 +1083,7 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     // colour attachment is never sampled while it is still the draw target.
     gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.feedback.fbo);
+    gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
     gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
         0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
     // The feedback copy now holds the pre-composite scene; a later colour
@@ -1162,6 +1165,7 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
     GLProcs& gl=s.gl;
     gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
+    gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
     gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
         0,0,static_cast<int>(s.width),static_cast<int>(s.height),
         GL_DEPTH_BUFFER_BIT,GL_NEAREST);
