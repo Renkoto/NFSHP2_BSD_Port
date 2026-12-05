@@ -101,6 +101,7 @@ struct GLProcs {
     void (*DrawElements)(unsigned int,int,unsigned int,const void*){};
     void (*DrawArrays)(unsigned int,int,int){};
     void (*Finish)(){};
+    void (*DepthRange)(double,double){};
     void (*GenQueries)(int,unsigned int*){};
     void (*DeleteQueries)(int,const unsigned int*){};
     void (*BeginQuery)(unsigned int,unsigned int){};
@@ -159,7 +160,7 @@ struct GLProcs {
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");
+        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
         bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(GetError,"glGetError");
@@ -237,6 +238,7 @@ struct GlProgram {
     int image{-1},magnified{-1},ui{-1},depthTexture{-1},palette{-1};
     int textureFunction{-1},alphaTest{-1},minification{-1},texturing{-1},clampTopLeft{-1};
     int lodScale{-1},lodK{-1},qScale{-1},filterScale{-1},glyphBounds{-1};
+    int showcaseBlend{-1},linearColor{-1};
     bool valid{};
 };
 
@@ -365,6 +367,8 @@ void EnsureProgram(Storage& s)
     p.qScale=gl.GetUniformLocation(id,"u_qScale");
     p.filterScale=gl.GetUniformLocation(id,"u_filterScale");
     p.glyphBounds=gl.GetUniformLocation(id,"u_glyphBounds");
+    p.showcaseBlend=gl.GetUniformLocation(id,"u_showcaseBlend");
+    p.linearColor=gl.GetUniformLocation(id,"u_linearColor");
     p.valid=true;
     gl.UseProgram(id);
     gl.Uniform1i(p.image,0);gl.Uniform1i(p.magnified,1);gl.Uniform1i(p.ui,2);
@@ -1153,6 +1157,46 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     return true;
 }
 
+// PC final-image pass: FXAA and brightness/contrast/gamma (texture functions
+// 4 and 11). Reads the resolved scene and writes the feedback target so the
+// previous-frame history and readback keep the uncorrected image.
+bool RenderFinalImagePass(Storage& s)
+{
+    const auto& picture=hp2::nativeRenderSettings();
+    const bool fxaa=s.antialiasing==EcstasyAntialiasing::Fxaa;
+    const bool correction=picture.brightness!=0 || picture.contrast!=100 || picture.gamma!=100;
+    auto& p=s.program;
+    if((!fxaa && !correction) || !p.valid || !s.scene.complete || !s.scene.feedback.complete ||
+       picture.gamma<=0)return false;
+    GLProcs& gl=s.gl;
+    gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.feedback.fbo);
+    gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.Disable(GL_BLEND);
+    gl.DepthMask(0);
+    gl.ColorMask(1,1,1,1);
+    for(unsigned int unit=0;unit<3;++unit) {
+        gl.ActiveTexture(GL_TEXTURE0+unit);
+        gl.BindTexture(GL_TEXTURE_2D,s.scene.resolved.colorTexture);
+        gl.BindSampler(unit,s.linearSampler);
+    }
+    gl.UseProgram(p.id);
+    gl.Uniform1i(p.textureFunction,fxaa ? 4:11);
+    gl.Uniform1i(p.texturing,1);
+    gl.Uniform1i(p.alphaTest,picture.brightness);
+    gl.Uniform1i(p.minification,picture.gamma);
+    gl.Uniform1f(p.lodScale,static_cast<float>(picture.contrast)/100.0f);
+    gl.Uniform1f(p.lodK,0.0f);
+    gl.Uniform1f(p.qScale,0.0f);
+    gl.Uniform1i(p.showcaseBlend,0);
+    gl.Uniform1i(p.linearColor,0);
+    gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
+    DrawUvTriangle(s,{{0.0f,0.0f,1.0f,1.0f}},{{1.0f,1.0f,1.0f,1.0f}});
+    gl.DepthMask(1);
+    return true;
+}
+
 // Native sun-depth tiles. Vulkan defers the readback behind a fence and
 // publishes at the next completed frame; OpenGL is synchronous, so the same
 // source tiles are read from the completed scene depth here. Sample positions
@@ -1490,6 +1534,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const int vw=static_cast<int>(prep.viewport[2]),vh=static_cast<int>(prep.viewport[3]);
         if(vw<=0 || vh<=0)continue;
         gl.Viewport(vx,vy,vw,vh);
+        gl.DepthRange(prep.depthRange[0],prep.depthRange[1]);
         if(prep.scissor[2]>0 && prep.scissor[3]>0) {
             gl.Enable(GL_SCISSOR_TEST);
             gl.Scissor(prep.scissor[0],prep.scissor[1],prep.scissor[2],prep.scissor[3]);
@@ -1503,12 +1548,22 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             gl.BlendColor(prep.blendConstant,prep.blendConstant,prep.blendConstant,prep.blendConstant);
         } else gl.Disable(GL_BLEND);
 
-        if(prep.depth)gl.Enable(GL_DEPTH_TEST);else gl.Disable(GL_DEPTH_TEST);
-        gl.DepthMask(prep.depthWrite ? 1:0);
-
         const bool solid=draw.kind==EcstasyDrawKind::SolidStrip ||
             draw.kind==EcstasyDrawKind::SolidReflectionStrip || draw.kind==EcstasyDrawKind::SolidSpecularStrip;
         const bool untextured=solid && (draw.nativeRenderEggState&EcstasyRenderEggTexturing)==0;
+        // Select Car body environment map: the shader folds Cs*As into RGB and
+        // the fixed blend only sums (GS ALPHA_2 0x48), as in the Vulkan pipeline.
+        const bool showcase=draw.kind==EcstasyDrawKind::SolidReflectionStrip &&
+            draw.showcaseEnvironmentBlend && !untextured;
+        if(showcase) {
+            gl.Enable(GL_BLEND);
+            gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+            gl.BlendFuncSeparate(GL_ONE,GL_ONE,GL_ONE,GL_ZERO);
+        }
+
+        if(prep.depth)gl.Enable(GL_DEPTH_TEST);else gl.Disable(GL_DEPTH_TEST);
+        gl.DepthMask(prep.depthWrite ? 1:0);
+
         int minification=static_cast<int>(prep.minification);
         if(!draw.sampledTarget && draw.kind!=EcstasyDrawKind::FlailerPolygon &&
            s.textureFilter!=EcstasyTextureFilter::Authored)minification=-2;
@@ -1517,6 +1572,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.Uniform1i(p.alphaTest,prep.alphaTest);
         gl.Uniform1i(p.minification,minification);
         gl.Uniform1i(p.texturing,untextured ? 0:1);
+        gl.Uniform1i(p.showcaseBlend,showcase ? 1:0);
+        gl.Uniform1i(p.linearColor,prep.screenLinearColor ? 1:0);
         gl.Uniform1i(p.clampTopLeft,clamp ? 1:0);
         gl.Uniform1f(p.lodScale,prep.lodScale);
         gl.Uniform1f(p.lodK,prep.lodK);
@@ -1559,7 +1616,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.previous.fbo);
         gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
-    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.resolved.fbo);
+    unsigned int presentSource=s.scene.resolved.fbo;
+    if(RenderFinalImagePass(s))presentSource=s.scene.feedback.fbo;
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,presentSource);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     gl.ColorMask(1,1,1,1);
     gl.ClearColor(0.0f,0.0f,0.0f,1.0f);

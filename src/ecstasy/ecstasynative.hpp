@@ -44,6 +44,8 @@ struct EcstasyNativeDraw {
     float minification{};
     float lodScale{1.0f};   // push-constant LOD scale (1<<MMIN shift, 1 for target samples)
     float textureQScale{};  // per-draw projected-Q scale for the LOD computation
+    std::array<float,2> depthRange{{0.0f,1.0f}}; // per-draw viewport depth interval (world draws)
+    bool screenLinearColor{}; // showcase Gouraud colour is linear in screen space
     float lodK{};           // textureLod[1] = mipK * 0.0625
     // Authored glyph atlas cell (min u/v, max u/v). When hasGlyphBounds is
     // set the fragment shader must clamp sampling to this rectangle so higher

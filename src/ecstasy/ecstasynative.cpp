@@ -10,6 +10,7 @@
 #include "indep/inc/FlailerChunks.hpp"
 #include "bware/inc/bMath.hpp" // convertFloatToInt32
 
+#include <exception>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -191,6 +192,14 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
     // Texture LOD (Vulkan lines 11145-11159).
     out.textureQScale=draw.textureQScale;
     out.lodScale=hasWire && !targetSample ? static_cast<float>(1u<<(wire[0x71]&3u)):1.0f;
+    // Vulkan maps each world projection's depth into its own viewport
+    // interval; without it shadows and near-projection geometry mis-sort.
+    if(!ui && !particle) {
+        try {out.depthRange=ecstasyNativeDepthRange(draw.clipToScreen.data(),draw.target->format);}
+        catch(const std::exception&) {out.depthRange={{0.0f,1.0f}};}
+    }
+    out.screenLinearColor=(draw.kind==EcstasyDrawKind::SolidStrip || reflection || specular) &&
+        frame.ApplicationState()==3;
     std::int32_t mipK=0;
     if(hasWire) {
         mipK=static_cast<std::int32_t>(readU16(wire+0x72)&0xfff);

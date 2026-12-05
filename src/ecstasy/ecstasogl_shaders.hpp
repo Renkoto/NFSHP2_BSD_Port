@@ -17,11 +17,13 @@ layout(location = 2) in vec4 vertexColor;
 
 out vec3 uvq;
 out vec4 color;
+noperspective out vec4 colorLinear;
 
 void main() {
     gl_Position = vec4(vertexPosition.xy, 2.0 * vertexPosition.z - vertexPosition.w, vertexPosition.w);
     uvq = vertexTexture;
     color = vertexColor;
+    colorLinear = vertexColor;
 }
 )glsl";
 
@@ -44,11 +46,40 @@ uniform float u_lodK;
 uniform float u_qScale;
 uniform float u_filterScale;
 uniform vec4 u_glyphBounds;
+uniform int u_showcaseBlend;
+uniform int u_linearColor;
 
 in vec3 uvq;
 in vec4 color;
+noperspective in vec4 colorLinear;
 
 out vec4 fragmentColor;
+
+// PC final-image FXAA (Vulkan filterFxaa): diagonal-luma edge direction and
+// two edge-aligned spans select a bounded blend. Samples u_ui.
+vec4 filterFxaa(vec2 uv) {
+    vec2 pixel = 1.0 / vec2(textureSize(u_ui, 0));
+    vec4 center = textureLod(u_ui, uv, 0.0);
+    const vec3 luma = vec3(0.299, 0.587, 0.114);
+    float middle = dot(center.rgb, luma);
+    float nw = dot(textureLod(u_ui, uv + vec2(-1.0, -1.0) * pixel, 0.0).rgb, luma);
+    float ne = dot(textureLod(u_ui, uv + vec2(1.0, -1.0) * pixel, 0.0).rgb, luma);
+    float sw = dot(textureLod(u_ui, uv + vec2(-1.0, 1.0) * pixel, 0.0).rgb, luma);
+    float se = dot(textureLod(u_ui, uv + vec2(1.0, 1.0) * pixel, 0.0).rgb, luma);
+    float low = min(middle, min(min(nw, ne), min(sw, se)));
+    float high = max(middle, max(max(nw, ne), max(sw, se)));
+    if (high - low < max(0.03125, high * 0.125)) return center;
+    vec2 direction = vec2(sw + se - nw - ne, nw + sw - ne - se);
+    float reduction = max((nw + ne + sw + se) * (0.25 / 8.0), 1.0 / 128.0);
+    direction = clamp(direction / (min(abs(direction.x), abs(direction.y)) + reduction),
+        vec2(-8.0), vec2(8.0)) * pixel;
+    vec3 narrow = 0.5 * (textureLod(u_ui, uv - direction / 6.0, 0.0).rgb +
+        textureLod(u_ui, uv + direction / 6.0, 0.0).rgb);
+    vec3 wide = narrow * 0.5 + 0.25 * (textureLod(u_ui, uv - direction * 0.5, 0.0).rgb +
+        textureLod(u_ui, uv + direction * 0.5, 0.0).rgb);
+    float candidate = dot(wide, luma);
+    return vec4(candidate < low || candidate > high ? narrow : wide, center.a);
+}
 
 void main() {
     // Native black-and-white feedback (Vulkan texture function 9): read the
@@ -88,6 +119,16 @@ void main() {
         fragmentColor = texelFetch(u_palette, ivec2(int(min(sourceDepth >> 8u, 255u)), 0), 0);
         return;
     }
+    // Final-image FXAA (4) and brightness/contrast/gamma correction (11).
+    // u_alphaTest = brightness, u_lodScale = contrast / 100, u_minification = gamma.
+    if (u_textureFunction == 4 || u_textureFunction == 11) {
+        vec2 target = uvq.xy / uvq.z;
+        vec4 pixel = u_textureFunction == 4 ? filterFxaa(target) : textureLod(u_ui, target, 0.0);
+        vec3 corrected = clamp((pixel.rgb - 0.5) * u_lodScale + 0.5 + float(u_alphaTest) / 100.0, 0.0, 1.0);
+        fragmentColor = vec4(pow(corrected, vec3(100.0 / float(u_minification))), pixel.a);
+        return;
+    }
+    vec4 tint = u_linearColor != 0 ? colorLinear : color;
     float q = u_qScale == 0.0 ? uvq.z : gl_FragCoord.w * u_qScale;
     float lod = -log2(abs(q)) * u_lodScale + u_lodK;
     vec2 uv = uvq.xy / uvq.z;
@@ -107,14 +148,21 @@ void main() {
     sampleColor.a *= 255.0 / 128.0;
 
     vec4 result;
-    if (u_texturing == 0) result = vec4(color.rgb * (128.0 / 255.0), color.a);
-    else if (u_textureFunction == 0) result = sampleColor * color;
+    if (u_texturing == 0) result = vec4(tint.rgb * (128.0 / 255.0), tint.a);
+    else if (u_textureFunction == 0) result = sampleColor * tint;
     else if (u_textureFunction == 1) result = sampleColor;
-    else if (u_textureFunction == 2) result = vec4(sampleColor.rgb * color.rgb + color.a, sampleColor.a + color.a);
-    else result = vec4(sampleColor.rgb * color.rgb + color.a, sampleColor.a);
+    else if (u_textureFunction == 2) result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a + tint.a);
+    else result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a);
 
     if (u_alphaTest == 1 && result.a == 0.0) discard;
     if (u_alphaTest == 2 && floor(clamp(result.a * 128.0, 0.0, 255.0)) <= 48.0) discard;
+    if (u_showcaseBlend != 0) {
+        // GS TEX0_2 TCC1/TFX0 gives 8-bit Cs and As before ALPHA_2; the fixed
+        // ONE+ONE blend then sums the premultiplied value.
+        vec3 source = floor(clamp(result.rgb * 255.0, vec3(0.0), vec3(255.0))) / 255.0;
+        float sourceAlpha = floor(clamp(result.a * 128.0, 0.0, 255.0)) / 128.0;
+        result.rgb = source * sourceAlpha;
+    }
     fragmentColor = result;
 }
 )glsl";
