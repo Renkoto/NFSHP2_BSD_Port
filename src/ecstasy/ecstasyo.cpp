@@ -266,6 +266,7 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
+    unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
     bool previousNeeded{};
@@ -1288,6 +1289,12 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     std::fprintf(stderr,"[OpenGL] vendor=%s renderer=%s version=%s\n",
         text(GL_VENDOR),text(GL_RENDERER),text(GL_VERSION));
 
+    // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
+    if(const char* skip=std::getenv("HP2_GL_SKIP")) {
+        static constexpr const char* names[]={"fog","focus","dof","bw","filter"};
+        for(unsigned bit=0;bit<5;++bit)
+            if(std::strstr(skip,names[bit]))s.skipPasses|=1u<<bit;
+    }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
     if(s.debug && gl.DebugMessageCallback) {
@@ -1412,6 +1419,14 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
 
     for(const auto& draw:frame.Commands()) {
         if(IsPostProcessKind(draw.kind)) {
+            if(s.skipPasses) {
+                const unsigned bit=draw.kind==EcstasyDrawKind::FogPass ? 0u:
+                    draw.kind==EcstasyDrawKind::FocusMaskPass ? 1u:
+                    draw.kind==EcstasyDrawKind::DepthOfFieldPass ? 2u:
+                    draw.kind==EcstasyDrawKind::BlackAndWhitePass ? 3u:
+                    draw.kind==EcstasyDrawKind::DestinationFilterPass ? 4u:5u;
+                if(s.skipPasses&(1u<<bit))continue;
+            }
             if((draw.kind==EcstasyDrawKind::FogPass || draw.kind==EcstasyDrawKind::FocusMaskPass) &&
                RenderPalettePass(s,frame,draw,copiedDepth))
                 continue;
