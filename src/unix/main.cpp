@@ -408,14 +408,12 @@ public:
     bool ReadRenderStatistics(EcstasyVulkanFrameStatistics& result) const noexcept override
     {
         if(!graphics_)return false;
-        if(graphicsIsVulkan_) {
-#ifdef HP2_ENABLE_VULKAN
-            const auto* base=graphics_->LastFrameStatistics();
-            const auto* stats=static_cast<const EcstasyVulkanFrameStatistics*>(base);
-            result=*stats;return true;
-#endif
-        }
-        return false;
+        // Both backends publish an EcstasyVulkanFrameStatistics (the GL device
+        // fills the CPU and GL_TIME_ELAPSED fields); the HUD frame rates need it.
+        const auto* base=graphics_->LastFrameStatistics();
+        if(!base)return false;
+        result=*static_cast<const EcstasyVulkanFrameStatistics*>(base);
+        return true;
     }
     WorldAudioResult OpenAudio(bSound& sound) override
     {

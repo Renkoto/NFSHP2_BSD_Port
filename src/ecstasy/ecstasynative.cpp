@@ -222,10 +222,12 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
         out.blend=(alpha&3u)|(((alpha>>2)&3u)<<8)|(((alpha>>4)&3u)<<16)|(((alpha>>6)&3u)<<24);
         out.blendConstant=static_cast<float>(wire[0x77])/128.0f;
     }
-    if(hasWire && (out.depthWrite)) {
-        // batch.alphaTest full-alpha gate (Vulkan line 11179-11180).
+    if(hasWire && (draw.kind==EcstasyDrawKind::SolidStrip || draw.kind==EcstasyDrawKind::WorldStrip ||
+        draw.kind==EcstasyDrawKind::WorldPolygon || particle || mirrorOverlay || screenPolygon)) {
+        // Vulkan lines 11179-11180: textured geometry alpha-tests unless the
+        // authored full-alpha flag (or target 14) disables it.
         const bool fullAlpha=(wire[0x4f]!=0) || draw.texture->drawFlag4Enabled;
-        if(fullAlpha || draw.target->id==14)out.alphaTest=0;
+        out.alphaTest=fullAlpha || draw.target->id==14 ? 0:2;
     }
 
     // Vertex transform (Vulkan position lambda, lines 11260-11307).

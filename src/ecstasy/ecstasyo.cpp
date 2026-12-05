@@ -22,6 +22,7 @@
 #include "ecstasynative.hpp"
 #include <GL/glcorearb.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -100,6 +101,12 @@ struct GLProcs {
     void (*DrawElements)(unsigned int,int,unsigned int,const void*){};
     void (*DrawArrays)(unsigned int,int,int){};
     void (*Finish)(){};
+    void (*GenQueries)(int,unsigned int*){};
+    void (*DeleteQueries)(int,const unsigned int*){};
+    void (*BeginQuery)(unsigned int,unsigned int){};
+    void (*EndQuery)(unsigned int){};
+    void (*GetQueryObjectiv)(unsigned int,unsigned int,int*){};
+    void (*GetQueryObjectui64v)(unsigned int,unsigned int,unsigned long long*){};
     unsigned int (*GetError)(){};
     void (*GetIntegerv)(unsigned int,int*){};
     const unsigned char* (*GetString)(unsigned int){};
@@ -152,7 +159,10 @@ struct GLProcs {
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(GetError,"glGetError");
+        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");
+        bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
+        bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
+        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(GetError,"glGetError");
         bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
         bind(ReadPixels,"glReadPixels");
         bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
@@ -272,7 +282,11 @@ struct EcstasyOpenGLDevice::Storage {
     unsigned int vao{},vbo{},ibo{};
     std::size_t vboCapacity{},iboCapacity{};
 
-    EcstasyFrameStatistics statistics{};
+    EcstasyVulkanFrameStatistics statistics{};
+    // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
+    unsigned int timerQueries[2]{};
+    std::uint64_t timerFrames[2]{};
+    bool timerPending[2]{};
     bool warnedUnsupported[17]{};
 };
 
@@ -493,6 +507,20 @@ bool UploadTexture(Storage& s,const TextureInfo& info,bool repeatedPadding,GlTex
     out.signature=TextureSignature(info);
     out.valid=true;
     return true;
+}
+
+// Vulkan's NativeTextureKey: a forced region clamp only keeps the original
+// padded image for textures that repeat while being smaller than their
+// power-of-two storage; everything else uses the repaired extension.
+bool RepeatsNonPowerOfTwo(const TextureInfo& info)
+{
+    const auto* wire=info.descriptor ? info.descriptor->authoredRecord:nullptr;
+    if(!wire)return false;
+    const auto u16=[&](std::size_t offset) {
+        return static_cast<unsigned>(wire[offset])|(static_cast<unsigned>(wire[offset+1])<<8);
+    };
+    return ((wire[0x4c]&1u) && u16(0x24)<(1u<<wire[0x48])) ||
+        ((wire[0x4c]&2u) && u16(0x26)<(1u<<wire[0x49]));
 }
 
 GlTexture& ResolveTexture(Storage& s,const TextureInfo& info,bool repeatedPadding)
@@ -798,7 +826,7 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
         }
         textured=true;
     } else if(draw.texture) {
-        auto& resolved=ResolveTexture(s,*draw.texture,!clamp);
+        auto& resolved=ResolveTexture(s,*draw.texture,!(clamp && RepeatsNonPowerOfTwo(*draw.texture)));
         texture=resolved.id;
         for(int i=0;i<3;++i)samplers[i]=resolved.samplers[i];
         textured=resolved.valid;
@@ -1205,6 +1233,26 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
     }
 }
 
+// Collects the oldest finished GL_TIME_ELAPSED result without stalling.
+void CollectGpuTime(Storage& s)
+{
+    if(!s.gl.GetQueryObjectiv || !s.gl.GetQueryObjectui64v)return;
+    for(unsigned int slot=0;slot<2;++slot) {
+        if(!s.timerPending[slot] || s.timerFrames[slot]==s.frameNumber)continue;
+        int available=0;
+        s.gl.GetQueryObjectiv(s.timerQueries[slot],GL_QUERY_RESULT_AVAILABLE,&available);
+        if(!available)continue;
+        unsigned long long nanoseconds=0;
+        s.gl.GetQueryObjectui64v(s.timerQueries[slot],GL_QUERY_RESULT,&nanoseconds);
+        s.timerPending[slot]=false;
+        if(s.timerFrames[slot]>s.statistics.completedGpuFrame) {
+            s.statistics.gpuMilliseconds=static_cast<double>(nanoseconds)*1.0e-6;
+            s.statistics.completedGpuFrame=s.timerFrames[slot];
+            s.statistics.gpuTimeAvailable=true;
+        }
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1289,6 +1337,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
 
     EnsureProgram(s);
     EnsureBuffers(s);
+    gl.GenQueries(2,s.timerQueries);
+    gl.GetError();
     CheckError(s,"initialisation");
     s.ready=true;
 }
@@ -1312,6 +1362,7 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
     if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
     if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
+    if(s.timerQueries[0])gl.DeleteQueries(2,s.timerQueries);
 }
 
 void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
@@ -1326,7 +1377,23 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         s.height=static_cast<std::uint32_t>(std::max(viewport[3],1));
     }
     ++s.frameNumber;
-    s.statistics=EcstasyFrameStatistics{};
+    bool gpuTimerRunning=false;
+    const auto frameStart=std::chrono::steady_clock::now();
+    double gatherMs=0.0;
+    CollectGpuTime(s);
+    {
+        auto kept=s.statistics;
+        s.statistics=EcstasyVulkanFrameStatistics{};
+        s.statistics.gpuMilliseconds=kept.gpuMilliseconds;
+        s.statistics.completedGpuFrame=kept.completedGpuFrame;
+        s.statistics.gpuTimeAvailable=kept.gpuTimeAvailable;
+    }
+    const auto timerSlot=static_cast<unsigned int>(s.frameNumber&1u);
+    if(s.timerQueries[timerSlot] && !s.timerPending[timerSlot]) {
+        s.gl.BeginQuery(GL_TIME_ELAPSED,s.timerQueries[timerSlot]);
+        s.timerPending[timerSlot]=true;s.timerFrames[timerSlot]=s.frameNumber;
+        gpuTimerRunning=true;
+    }
     EnsureScene(s);
 
     EnsureProgram(s);
@@ -1368,8 +1435,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
         if(!fbo || !targetWidth || !targetHeight)continue;
 
+        const auto prepareStart=std::chrono::steady_clock::now();
         const auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
             s.logicalWidth,s.logicalHeight);
+        gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
         if(!prep.valid)continue;
 
         if(draw.target->id>=7 &&
@@ -1480,11 +1549,18 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
     CheckError(s,"present");
 
+    if(gpuTimerRunning)gl.EndQuery(GL_TIME_ELAPSED);
+    const auto presentStart=std::chrono::steady_clock::now();
     if(s.swapBuffers)s.swapBuffers(s.nativeWindow);
+    const auto presentEnd=std::chrono::steady_clock::now();
     if((s.frameNumber&255u)==0)SweepTextures(s);
+    s.statistics.gatherMilliseconds=gatherMs;
+    s.statistics.presentMilliseconds=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
+    s.statistics.recordSubmitMilliseconds=std::max(0.0,
+        std::chrono::duration<double,std::milli>(presentStart-frameStart).count()-gatherMs);
+    s.statistics.availableCpuThreads=1;s.statistics.commandRecordingThreads=1;
 
     s.statistics.submittedFrame=s.frameNumber;
-    s.statistics.completedGpuFrame=s.frameNumber;
     s.statistics.presentationTarget=true;
     s.statistics.presentAccepted=true;
     frame.MarkSubmitted();
