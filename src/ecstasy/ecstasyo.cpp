@@ -102,6 +102,9 @@ struct GLProcs {
     void (*DrawArrays)(unsigned int,int,int){};
     void (*Finish)(){};
     void (*DepthRange)(double,double){};
+    void (*ClipControl)(unsigned int,unsigned int){};
+    void *(*MapBuffer)(unsigned int,unsigned int){};
+    unsigned char (*UnmapBuffer)(unsigned int){};
     void (*GenQueries)(int,unsigned int*){};
     void (*DeleteQueries)(int,const unsigned int*){};
     void (*BeginQuery)(unsigned int,unsigned int){};
@@ -160,7 +163,7 @@ struct GLProcs {
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");
+        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
         bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(GetError,"glGetError");
@@ -258,6 +261,7 @@ struct EcstasyOpenGLDevice::Storage {
     bool sharpScaling{};
     std::uint32_t anisotropy{1};
     float maxAnisotropy{1.0f};
+    bool zeroToOne{};
     void* nativeWindow{};
     void* context{};
     void (*makeCurrent)(void* window,void* context){};
@@ -286,6 +290,27 @@ struct EcstasyOpenGLDevice::Storage {
     std::size_t vboCapacity{},iboCapacity{};
 
     std::array<std::uint32_t,2> sourceExtent{512u,448u}; // PAL display size of the current frame
+    // Sun-depth tiles are read back through pixel-pack buffers and published
+    // one frame later, like Vulkan's fence-gated readback.
+    struct DepthReadback {
+        EcstasyDepthTransfer request;
+        int left{},top{},width{},height{};
+        double scaleX{},scaleY{},translationX{},translationY{};
+        unsigned int buffer{};
+        std::uint64_t frame{};
+        float SampleX(int index) const {
+            const float source=static_cast<float>(static_cast<std::int64_t>(request.x)+index)+0.5f;
+            return static_cast<float>((static_cast<float>(request.targetLeft)+source*request.nativeSampleScale)*
+                scaleX+translationX);
+        }
+        float SampleY(int index) const {
+            const float source=static_cast<float>(static_cast<std::int64_t>(request.y)+index)+0.5f;
+            return static_cast<float>((static_cast<float>(request.targetTop)+source*request.nativeSampleScale)*
+                scaleY+translationY);
+        }
+    };
+    std::vector<DepthReadback> depthReadbacks;
+    std::vector<unsigned int> freeDepthBuffers;
     EcstasyVulkanFrameStatistics statistics{};
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
@@ -355,6 +380,11 @@ void EnsureProgram(Storage& s)
     }
     auto& p=s.program;
     p.id=id;
+    // Vulkan clip depth is [0,1]; with ARB_clip_control the shader passes z
+    // through untouched, otherwise z is remapped to GL's [-w,w] (loses float
+    // precision near 0, which matters for the near-projection shadow strips).
+    gl.UseProgram(id);
+    gl.Uniform1f(gl.GetUniformLocation(id,"u_zRemap"),s.zeroToOne ? 0.0f:1.0f);
     p.image=gl.GetUniformLocation(id,"u_image");p.magnified=gl.GetUniformLocation(id,"u_magnified");
     p.ui=gl.GetUniformLocation(id,"u_ui");
     p.depthTexture=gl.GetUniformLocation(id,"u_depthTexture");
@@ -1207,89 +1237,112 @@ bool RenderFinalImagePass(Storage& s)
     return true;
 }
 
-// Native sun-depth tiles. Vulkan defers the readback behind a fence and
-// publishes at the next completed frame; OpenGL is synchronous, so the same
-// source tiles are read from the completed scene depth here. Sample positions
-// retain the native target grid and display calibration translation.
+// Publishes tiles whose pack-buffer copy was queued by an earlier frame.
+void CollectDepthReadbacks(Storage& s)
+{
+    if(s.depthReadbacks.empty())return;
+    GLProcs& gl=s.gl;
+    std::vector<Storage::DepthReadback> waiting;
+    for(auto& copy:s.depthReadbacks) {
+        if(copy.frame>=s.frameNumber) {waiting.push_back(std::move(copy));continue;}
+        const auto& request=copy.request;
+        const float* source=nullptr;
+        if(copy.buffer && copy.width>0 && copy.height>0) {
+            gl.BindBuffer(GL_PIXEL_PACK_BUFFER,copy.buffer);
+            source=static_cast<const float*>(gl.MapBuffer(GL_PIXEL_PACK_BUFFER,GL_READ_ONLY));
+        }
+        auto completed=*request.destination;
+        bool valid=true;
+        for(int y=0;y<request.height;++y) {
+            for(int x=0;x<request.width;++x) {
+                const int pixelX=static_cast<int>(std::floor(copy.SampleX(x)))-copy.left;
+                const int pixelY=static_cast<int>(std::floor(copy.SampleY(y)))-copy.top;
+                // Pixels outside the attachment are clear sky, never a
+                // clamped border sample.
+                std::uint32_t value=request.maximumDepth;
+                if(source && pixelX>=0 && pixelY>=0 && pixelX<copy.width && pixelY<copy.height) {
+                    const float depth=source[static_cast<std::size_t>(pixelY)*
+                        static_cast<std::size_t>(copy.width)+static_cast<std::size_t>(pixelX)];
+                    if(!std::isfinite(depth) || depth<0.0f || depth>1.0f) valid=false;
+                    else value=static_cast<std::uint32_t>(std::llround(
+                        (1.0-static_cast<double>(depth))*request.maximumDepth));
+                }
+                completed.values[static_cast<std::size_t>(y)*static_cast<std::size_t>(request.width)+
+                    static_cast<std::size_t>(x)]=value;
+            }
+        }
+        if(source)gl.UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        if(copy.buffer)s.freeDepthBuffers.push_back(copy.buffer);
+        if(!valid)std::fprintf(stderr,"[OpenGL] sun depth tile contains an invalid sample\n");
+        completed.bounds=request.sampleBounds;
+        *request.destination=completed;
+    }
+    gl.BindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    s.depthReadbacks=std::move(waiting);
+}
+
+// Native sun-depth tiles. Only the rectangles the tiles sample are resolved
+// out of the scene depth and copied into pixel-pack buffers without stalling
+// the pipeline; CollectDepthReadbacks publishes them one frame later, as
+// Vulkan does behind its fence. Sample positions keep the native target grid
+// and display calibration translation.
 void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
 {
     const auto& requests=frame.DepthTransfers();
     if(requests.empty())return;
     if(!s.scene.complete || !s.scene.depthCopyFbo || !s.scene.depthCopyTexture)return;
     GLProcs& gl=s.gl;
-    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
-    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
-    gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
-    gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
-        0,0,static_cast<int>(s.width),static_cast<int>(s.height),
-        GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.depthCopyFbo);
-
-    const double scaleX=static_cast<double>(s.width)/s.logicalWidth;
-    const double scaleY=static_cast<double>(s.height)/s.logicalHeight;
     const auto translation=frame.DisplayTranslation();
-    const double translationX=translation[0]*s.width;
-    const double translationY=translation[1]*s.height;
+    std::vector<Storage::DepthReadback> queued;
+    int unionLeft=static_cast<int>(s.width),unionTop=static_cast<int>(s.height),unionRight=0,unionBottom=0;
     const auto clipCoordinate=[](double coordinate,std::uint32_t extent) {
         return static_cast<int>(std::clamp(coordinate,0.0,static_cast<double>(extent)));
     };
-    const auto sampleX=[&](const EcstasyDepthTransfer& request,int index) {
-        const float source=static_cast<float>(static_cast<std::int64_t>(request.x)+index)+0.5f;
-        return (static_cast<float>(request.targetLeft)+source*request.nativeSampleScale)*
-            scaleX+translationX;
-    };
-    const auto sampleY=[&](const EcstasyDepthTransfer& request,int index) {
-        const float source=static_cast<float>(static_cast<std::int64_t>(request.y)+index)+0.5f;
-        return (static_cast<float>(request.targetTop)+source*request.nativeSampleScale)*
-            scaleY+translationY;
-    };
-
-    std::vector<float> pixels;
-    gl.PixelStorei(GL_PACK_ALIGNMENT,4);
-    if(s.debug && !requests.empty()) {
-        static bool logged=false;
-        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] sun depth readback active (%zu tiles)\n",requests.size());}
-    }
     for(const auto& request:requests) {
         if(!request.destination || request.width<=0 || request.height<=0)continue;
-        const int left=clipCoordinate(std::floor(sampleX(request,0)),s.width);
-        const int top=clipCoordinate(std::floor(sampleY(request,0)),s.height);
-        const int right=clipCoordinate(std::floor(sampleX(request,request.width-1))+1.0,s.width);
-        const int bottom=clipCoordinate(std::floor(sampleY(request,request.height-1))+1.0,s.height);
-        const int readWidth=right-left,readHeight=bottom-top;
-        pixels.clear();
-        if(readWidth>0 && readHeight>0) {
-            pixels.resize(static_cast<std::size_t>(readWidth)*static_cast<std::size_t>(readHeight));
-            gl.ReadPixels(left,top,readWidth,readHeight,GL_DEPTH_COMPONENT,GL_FLOAT,pixels.data());
+        Storage::DepthReadback copy;
+        copy.request=request;
+        copy.scaleX=static_cast<double>(s.width)/s.logicalWidth;
+        copy.scaleY=static_cast<double>(s.height)/s.logicalHeight;
+        copy.translationX=translation[0]*s.width;
+        copy.translationY=translation[1]*s.height;
+        copy.left=clipCoordinate(std::floor(copy.SampleX(0)),s.width);
+        copy.top=clipCoordinate(std::floor(copy.SampleY(0)),s.height);
+        const int right=clipCoordinate(std::floor(copy.SampleX(request.width-1))+1.0,s.width);
+        const int bottom=clipCoordinate(std::floor(copy.SampleY(request.height-1))+1.0,s.height);
+        copy.width=right-copy.left;copy.height=bottom-copy.top;
+        copy.frame=s.frameNumber;
+        if(copy.width>0 && copy.height>0) {
+            unionLeft=std::min(unionLeft,copy.left);unionTop=std::min(unionTop,copy.top);
+            unionRight=std::max(unionRight,right);unionBottom=std::max(unionBottom,bottom);
         }
-        auto completed=*request.destination;
-        bool valid=true;
-        for(int y=0;y<request.height;++y) {
-            for(int x=0;x<request.width;++x) {
-                const int pixelX=static_cast<int>(std::floor(sampleX(request,x)))-left;
-                const int pixelY=static_cast<int>(std::floor(sampleY(request,y)))-top;
-                // Pixels outside the attachment are clear sky, never a
-                // clamped border sample.
-                std::uint32_t value=request.maximumDepth;
-                if(pixelX>=0 && pixelY>=0 && pixelX<readWidth && pixelY<readHeight) {
-                    const float depth=pixels[static_cast<std::size_t>(pixelY)*
-                        static_cast<std::size_t>(readWidth)+static_cast<std::size_t>(pixelX)];
-                    if(!std::isfinite(depth) || depth<0.0f || depth>1.0f) {
-                        valid=false;
-                    } else {
-                        value=static_cast<std::uint32_t>(std::llround(
-                            (1.0-static_cast<double>(depth))*request.maximumDepth));
-                    }
-                }
-                completed.values[static_cast<std::size_t>(y)*static_cast<std::size_t>(request.width)+
-                    static_cast<std::size_t>(x)]=value;
-            }
-        }
-        if(!valid)
-            std::fprintf(stderr,"[OpenGL] sun depth tile contains an invalid sample\n");
-        completed.bounds=request.sampleBounds;
-        *request.destination=completed;
+        queued.push_back(std::move(copy));
     }
+    if(queued.empty())return;
+    if(unionRight>unionLeft && unionBottom>unionTop) {
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
+        gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test
+        gl.BlitFramebuffer(unionLeft,unionTop,unionRight,unionBottom,
+            unionLeft,unionTop,unionRight,unionBottom,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.depthCopyFbo);
+        gl.PixelStorei(GL_PACK_ALIGNMENT,4);
+        for(auto& copy:queued) {
+            if(copy.width<=0 || copy.height<=0)continue;
+            if(!s.freeDepthBuffers.empty()) {copy.buffer=s.freeDepthBuffers.back();s.freeDepthBuffers.pop_back();}
+            else gl.GenBuffers(1,&copy.buffer);
+            gl.BindBuffer(GL_PIXEL_PACK_BUFFER,copy.buffer);
+            gl.BufferData(GL_PIXEL_PACK_BUFFER,static_cast<long long>(copy.width)*copy.height*
+                static_cast<long long>(sizeof(float)),nullptr,GL_STREAM_READ);
+            gl.ReadPixels(copy.left,copy.top,copy.width,copy.height,GL_DEPTH_COMPONENT,GL_FLOAT,nullptr);
+        }
+        gl.BindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    }
+    if(s.debug) {
+        static bool logged=false;
+        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] sun depth readback active (%zu tiles)\n",queued.size());}
+    }
+    for(auto& copy:queued)s.depthReadbacks.push_back(std::move(copy));
 }
 
 // Collects the oldest finished GL_TIME_ELAPSED result without stalling.
@@ -1366,13 +1419,15 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         int count=0;gl.GetIntegerv(GL_NUM_EXTENSIONS,&count);
         for(int i=0;i<count;++i) {
             const auto* name=gl.GetStringi(GL_EXTENSIONS,static_cast<unsigned int>(i));
+            if(name && gl.ClipControl && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_clip_control")==0)
+                s.zeroToOne=true;
             if(name && std::strcmp(reinterpret_cast<const char*>(name),"GL_EXT_texture_filter_anisotropic")==0) {
                 float maximum=1.0f;
                 // GetFloatv is not in our table; the integer query is exact for small values.
                 int integer=1;gl.GetIntegerv(kMaxTextureMaxAnisotropy,&integer);
                 maximum=static_cast<float>(std::max(integer,1));
                 s.maxAnisotropy=maximum;
-                break;
+                continue;
             }
         }
         gl.GetError();
@@ -1427,6 +1482,8 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
     if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
     if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
+    for(const auto& copy:s.depthReadbacks)if(copy.buffer)gl.DeleteBuffers(1,&copy.buffer);
+    for(const auto buffer:s.freeDepthBuffers)gl.DeleteBuffers(1,&buffer);
     if(s.timerQueries[0])gl.DeleteQueries(2,s.timerQueries);
 }
 
@@ -1450,7 +1507,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     bool gpuTimerRunning=false;
     const auto frameStart=std::chrono::steady_clock::now();
     double gatherMs=0.0;
+    if(s.zeroToOne)gl.ClipControl(0x8CA1,0x935F);
     CollectGpuTime(s);
+    CollectDepthReadbacks(s);
     {
         auto kept=s.statistics;
         s.statistics=EcstasyVulkanFrameStatistics{};
@@ -1676,6 +1735,10 @@ void EcstasyOpenGLDevice::InvalidatePrepared() noexcept
 
 void EcstasyOpenGLDevice::CollectCompletedSunDepth()
 {
+    auto& s=*storage_;
+    if(!s.ready)return;
+    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
+    CollectDepthReadbacks(s);
 }
 
 void EcstasyOpenGLDevice::Resize(std::uint32_t width,std::uint32_t height)

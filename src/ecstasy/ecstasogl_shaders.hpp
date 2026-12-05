@@ -18,9 +18,11 @@ layout(location = 2) in vec4 vertexColor;
 out vec3 uvq;
 out vec4 color;
 noperspective out vec4 colorLinear;
+uniform float u_zRemap;
 
 void main() {
-    gl_Position = vec4(vertexPosition.xy, 2.0 * vertexPosition.z - vertexPosition.w, vertexPosition.w);
+    float z = u_zRemap > 0.5 ? 2.0 * vertexPosition.z - vertexPosition.w : vertexPosition.z;
+    gl_Position = vec4(vertexPosition.xy, z, vertexPosition.w);
     uvq = vertexTexture;
     color = vertexColor;
     colorLinear = vertexColor;
