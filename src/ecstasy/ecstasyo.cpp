@@ -22,6 +22,7 @@
 #include "ecstasynative.hpp"
 #include <GL/glcorearb.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -47,6 +48,8 @@ struct GLProcs {
     void (*ClearDepth)(double){};
     void (*Clear)(unsigned int){};
     void (*Viewport)(int,int,int,int){};
+    void (*DrawBuffer)(unsigned int){};
+    void (*ReadBuffer)(unsigned int){};
     void (*Enable)(unsigned int){};
     void (*Disable)(unsigned int){};
     void (*BlendFuncSeparate)(unsigned int,unsigned int,unsigned int,unsigned int){};
@@ -84,6 +87,7 @@ struct GLProcs {
     int (*GetUniformLocation)(unsigned int,const char*){};
     void (*Uniform1i)(int,int){};
     void (*Uniform1f)(int,float){};
+    void (*Uniform4f)(int,float,float,float,float){};
     void (*GenVertexArrays)(int,unsigned int*){};
     void (*DeleteVertexArrays)(int,const unsigned int*){};
     void (*BindVertexArray)(unsigned int){};
@@ -94,6 +98,7 @@ struct GLProcs {
     void (*VertexAttribPointer)(unsigned int,int,unsigned int,unsigned char,int,const void*){};
     void (*EnableVertexAttribArray)(unsigned int){};
     void (*DrawElements)(unsigned int,int,unsigned int,const void*){};
+    void (*DrawArrays)(unsigned int,int,int){};
     void (*Finish)(){};
     unsigned int (*GetError)(){};
     void (*GetIntegerv)(unsigned int,int*){};
@@ -128,6 +133,7 @@ struct GLProcs {
         };
         bind(ClearColor,"glClearColor");bind(ClearDepth,"glClearDepth");bind(Clear,"glClear");
         bind(Viewport,"glViewport");bind(Enable,"glEnable");bind(Disable,"glDisable");
+        bind(DrawBuffer,"glDrawBuffer");bind(ReadBuffer,"glReadBuffer");
         bind(BlendFuncSeparate,"glBlendFuncSeparate");bind(BlendEquationSeparate,"glBlendEquationSeparate");
         bind(BlendColor,"glBlendColor");bind(Scissor,"glScissor");bind(DepthFunc,"glDepthFunc");
         bind(DepthMask,"glDepthMask");bind(ColorMask,"glColorMask");bind(ActiveTexture,"glActiveTexture");
@@ -141,11 +147,12 @@ struct GLProcs {
         bind(UseProgram,"glUseProgram");bind(GetShaderiv,"glGetShaderiv");bind(GetShaderInfoLog,"glGetShaderInfoLog");
         bind(GetProgramiv,"glGetProgramiv");bind(GetProgramInfoLog,"glGetProgramInfoLog");
         bind(GetUniformLocation,"glGetUniformLocation");bind(Uniform1i,"glUniform1i");bind(Uniform1f,"glUniform1f");
+        bind(Uniform4f,"glUniform4f");
         bind(GenVertexArrays,"glGenVertexArrays");bind(DeleteVertexArrays,"glDeleteVertexArrays");
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(Finish,"glFinish");bind(GetError,"glGetError");
+        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(GetError,"glGetError");
         bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
         bind(ReadPixels,"glReadPixels");
         bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
@@ -197,14 +204,19 @@ struct GlColorTarget {
     unsigned int depthRenderbuffer{};
     std::uint32_t width{},height{};
     bool complete{};
+    bool initialized{}; // color contents are defined (first-use black clear)
 };
 
 struct GlScene {
     unsigned int fbo{};          // draw target (multisampled when samples>0)
     unsigned int colorRenderbuffer{};
     unsigned int depthRenderbuffer{};
+    unsigned int depthCopyTexture{}; // scene depth copied for fog/focus lookup
+    unsigned int depthCopyFbo{};
     GlColorTarget resolved;      // single-sample copy used for present/readback
     GlColorTarget previous;      // last frame, sampled by feedback effects
+    GlColorTarget feedback;      // current-frame copy for B&W/destination filter
+    GlColorTarget focusBlur;     // half-resolution accumulated depth-of-field taps
     int samples{};
     std::uint32_t width{},height{};
     bool complete{};
@@ -212,9 +224,9 @@ struct GlScene {
 
 struct GlProgram {
     unsigned int id{};
-    int image{-1},magnified{-1},ui{-1};
+    int image{-1},magnified{-1},ui{-1},depthTexture{-1},palette{-1};
     int textureFunction{-1},alphaTest{-1},minification{-1},texturing{-1},clampTopLeft{-1};
-    int lodScale{-1},lodK{-1},qScale{-1};
+    int lodScale{-1},lodK{-1},qScale{-1},filterScale{-1},glyphBounds{-1};
     bool valid{};
 };
 
@@ -251,6 +263,7 @@ struct EcstasyOpenGLDevice::Storage {
     GlProgram program{};
     unsigned int linearSampler{};   // render-target sampling
     GlTexture white{};
+    unsigned int paletteTexture{};  // 256x1 RGBA32F fog/focus palette
 
     std::unordered_map<GlTextureKey,GlTexture,GlTextureKeyHash> textures{};
     std::unordered_map<int,GlColorTarget> targets{};
@@ -326,6 +339,8 @@ void EnsureProgram(Storage& s)
     p.id=id;
     p.image=gl.GetUniformLocation(id,"u_image");p.magnified=gl.GetUniformLocation(id,"u_magnified");
     p.ui=gl.GetUniformLocation(id,"u_ui");
+    p.depthTexture=gl.GetUniformLocation(id,"u_depthTexture");
+    p.palette=gl.GetUniformLocation(id,"u_palette");
     p.textureFunction=gl.GetUniformLocation(id,"u_textureFunction");
     p.alphaTest=gl.GetUniformLocation(id,"u_alphaTest");
     p.minification=gl.GetUniformLocation(id,"u_minification");
@@ -333,9 +348,12 @@ void EnsureProgram(Storage& s)
     p.clampTopLeft=gl.GetUniformLocation(id,"u_clampTopLeft");
     p.lodScale=gl.GetUniformLocation(id,"u_lodScale");p.lodK=gl.GetUniformLocation(id,"u_lodK");
     p.qScale=gl.GetUniformLocation(id,"u_qScale");
+    p.filterScale=gl.GetUniformLocation(id,"u_filterScale");
+    p.glyphBounds=gl.GetUniformLocation(id,"u_glyphBounds");
     p.valid=true;
     gl.UseProgram(id);
     gl.Uniform1i(p.image,0);gl.Uniform1i(p.magnified,1);gl.Uniform1i(p.ui,2);
+    gl.Uniform1i(p.depthTexture,3);gl.Uniform1i(p.palette,4);
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +419,11 @@ std::uint32_t ReadWireU32(const std::uint8_t* p)
 {
     return static_cast<std::uint32_t>(p[0])|(static_cast<std::uint32_t>(p[1])<<8)|
         (static_cast<std::uint32_t>(p[2])<<16)|(static_cast<std::uint32_t>(p[3])<<24);
+}
+
+std::uint16_t ReadWireU16(const std::uint8_t* p)
+{
+    return static_cast<std::uint16_t>(p[0]|(p[1]<<8));
 }
 
 void DestroyTexture(Storage& s,GlTexture& texture)
@@ -527,6 +550,10 @@ void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std:
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    // Render-target samplers clamp in Vulkan; wrap would fold the DOF tap
+    // jitter and any edge overlap of a sampled region onto the wrong texel.
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     gl.GenFramebuffers(1,&target.fbo);
     gl.BindFramebuffer(GL_FRAMEBUFFER,target.fbo);
     gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target.colorTexture,0);
@@ -557,6 +584,10 @@ void DestroyScene(Storage& s)
     if(scene.fbo)gl.DeleteFramebuffers(1,&scene.fbo);
     if(scene.colorRenderbuffer)gl.DeleteRenderbuffers(1,&scene.colorRenderbuffer);
     if(scene.depthRenderbuffer)gl.DeleteRenderbuffers(1,&scene.depthRenderbuffer);
+    if(scene.depthCopyFbo)gl.DeleteFramebuffers(1,&scene.depthCopyFbo);
+    if(scene.depthCopyTexture)gl.DeleteTextures(1,&scene.depthCopyTexture);
+    DestroyColorTarget(gl,scene.feedback);
+    DestroyColorTarget(gl,scene.focusBlur);
     DestroyColorTarget(gl,scene.resolved);
     DestroyColorTarget(gl,scene.previous);
     scene=GlScene{};
@@ -615,6 +646,46 @@ void EnsureScene(Storage& s)
         gl.BindFramebuffer(GL_FRAMEBUFFER,0);
         gl.BindRenderbuffer(GL_RENDERBUFFER,0);
     } else scene.samples=0;
+
+    // Single-sample depth copy used to sample scene depth in the fog/focus
+    // palette passes. Keeping it separate avoids a read/write feedback loop
+    // with the depth attachment we are rendering into.
+    gl.GenTextures(1,&scene.depthCopyTexture);
+    gl.BindTexture(GL_TEXTURE_2D,scene.depthCopyTexture);
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT32F,static_cast<int>(s.width),
+        static_cast<int>(s.height),0,GL_DEPTH_COMPONENT,GL_FLOAT,nullptr);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
+    gl.GenFramebuffers(1,&scene.depthCopyFbo);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,scene.depthCopyFbo);
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,
+        scene.depthCopyTexture,0);
+    gl.DrawBuffer(GL_NONE);
+    gl.ReadBuffer(GL_NONE);
+    if(gl.CheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) {
+        std::fprintf(stderr,"[OpenGL] depth copy framebuffer is incomplete; fog disabled\n");
+        gl.DeleteFramebuffers(1,&scene.depthCopyFbo);
+        gl.DeleteTextures(1,&scene.depthCopyTexture);
+        scene.depthCopyFbo=scene.depthCopyTexture=0;
+    }
+    gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+    gl.BindTexture(GL_TEXTURE_2D,0);
+
+    // Current-frame colour copy for the B&W and destination-filter feedback
+    // passes. Created lazily alongside the scene.
+    CreateColorTarget(s,scene.feedback,s.width,s.height,false);
+    // Half-resolution accumulation buffer for the depth-of-field taps.
+    CreateColorTarget(s,scene.focusBlur,std::max(1u,s.width/2),std::max(1u,s.height/2),false);
+    // Previous-frame history is always present so first-frame screen filters
+    // sample a defined black image instead of dropping the draw.
+    CreateColorTarget(s,scene.previous,s.width,s.height,false);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,scene.previous.fbo);
+    gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,0);
 }
 
 // ---------------------------------------------------------------------------
@@ -694,6 +765,18 @@ void ClearTarget(Storage& s,unsigned int fbo)
     gl.Clear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
 }
 
+// Target 14 accumulates partially updated environment faces and must retain
+// its colour between frames; only its private depth is cleared.
+void ClearDepthTarget(Storage& s,unsigned int fbo)
+{
+    GLProcs& gl=s.gl;
+    gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.DepthMask(1);
+    gl.ClearDepth(1.0);
+    gl.Clear(GL_DEPTH_BUFFER_BIT);
+}
+
 // Binds the image the draw samples (texture, previous-frame copy or an
 // offscreen target) on units 0..2 with the matching samplers.
 bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& textured)
@@ -733,6 +816,393 @@ bool IsPostProcessKind(EcstasyDrawKind kind)
     return kind==EcstasyDrawKind::FogPass || kind==EcstasyDrawKind::FocusMaskPass ||
         kind==EcstasyDrawKind::DepthOfFieldPass || kind==EcstasyDrawKind::BlackAndWhitePass ||
         kind==EcstasyDrawKind::DestinationFilterPass;
+}
+
+void ApplyBlend(GLProcs& gl,const GlBlendState& blend,float constant)
+{
+    if(blend.enable) {
+        gl.Enable(GL_BLEND);
+        gl.BlendEquationSeparate(blend.equation,GL_FUNC_ADD);
+        gl.BlendFuncSeparate(blend.source,blend.destination,GL_ONE,GL_ZERO);
+        gl.BlendColor(constant,constant,constant,constant);
+    } else gl.Disable(GL_BLEND);
+}
+
+// A single oversized triangle covers the viewport with no index buffer.
+void DrawFullScreenTriangle(Storage& s)
+{
+    GLProcs& gl=s.gl;
+    static const EcstasyNativeVertex triangle[3]={
+        {{{-1.0f,-1.0f,0.0f,1.0f}},{{0.0f,0.0f,1.0f}},{{1.0f,1.0f,1.0f,1.0f}}},
+        {{{ 3.0f,-1.0f,0.0f,1.0f}},{{0.0f,0.0f,1.0f}},{{1.0f,1.0f,1.0f,1.0f}}},
+        {{{-1.0f, 3.0f,0.0f,1.0f}},{{0.0f,0.0f,1.0f}},{{1.0f,1.0f,1.0f,1.0f}}}
+    };
+    gl.BindVertexArray(s.vao);
+    gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
+    gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(sizeof(triangle)),triangle,GL_STREAM_DRAW);
+    gl.DrawArrays(GL_TRIANGLES,0,3);
+}
+
+// Fog / focus-mask palette pass (Vulkan texture functions 5 and 6). The scene
+// depth is copied once per frame so the palette lookup samples a stable image
+// while the quad is blended into the same scene colour attachment.
+bool RenderPalettePass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCommand& draw,
+    bool& copiedDepth)
+{
+    GLProcs& gl=s.gl;
+    if(!draw.depthPalette || !draw.target || draw.target->id<0 || draw.target->id>=7)return false;
+    if(draw.target->width<=0 || draw.target->height<=0)return false;
+    if(!s.scene.complete || !s.scene.depthCopyFbo || !s.paletteTexture)return false;
+
+    const double sx=static_cast<double>(s.width)/s.logicalWidth;
+    const double sy=static_cast<double>(s.height)/s.logicalHeight;
+    const auto translation=frame.DisplayTranslation();
+    const double x=static_cast<double>(draw.target->left)*sx+translation[0]*s.width;
+    const double y=static_cast<double>(draw.target->top)*sy+translation[1]*s.height;
+    const double left=std::clamp(x,0.0,static_cast<double>(s.width));
+    const double top=std::clamp(y,0.0,static_cast<double>(s.height));
+    const double right=std::clamp(x+static_cast<double>(draw.target->width)*sx,0.0,static_cast<double>(s.width));
+    const double bottom=std::clamp(y+static_cast<double>(draw.target->height)*sy,0.0,static_cast<double>(s.height));
+    if(right<=left || bottom<=top)return false;
+
+    if(!copiedDepth) {
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
+        gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+            0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+            GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        copiedDepth=true;
+    }
+
+    std::array<float,256*4> values{};
+    for(std::size_t index=0;index<256;++index) {
+        const auto color=draw.depthPalette->palette[index];
+        values[index*4+0]=static_cast<float>(color&255u)/255.0f;
+        values[index*4+1]=static_cast<float>((color>>8)&255u)/255.0f;
+        values[index*4+2]=static_cast<float>((color>>16)&255u)/255.0f;
+        values[index*4+3]=static_cast<float>(color>>24)/128.0f;
+    }
+    gl.ActiveTexture(GL_TEXTURE4);
+    gl.BindTexture(GL_TEXTURE_2D,s.paletteTexture);
+    gl.BindSampler(4,s.linearSampler);
+    gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,256,1,0,GL_RGBA,GL_FLOAT,values.data());
+    gl.ActiveTexture(GL_TEXTURE3);
+    gl.BindTexture(GL_TEXTURE_2D,s.scene.depthCopyTexture);
+    gl.BindSampler(3,s.linearSampler);
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
+    const int vx=static_cast<int>(std::floor(left)),vy=static_cast<int>(std::floor(top));
+    const int vw=static_cast<int>(std::ceil(right))-vx,vh=static_cast<int>(std::ceil(bottom))-vy;
+    gl.Viewport(vx,vy,vw,vh);
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Scissor(vx,vy,vw,vh);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.DepthMask(0);
+    ApplyBlend(gl,DecodeBlend(draw.depthPalette->blend),draw.depthPalette->blendConstant);
+
+    auto& p=s.program;
+    gl.UseProgram(p.id);
+    gl.Uniform1i(p.textureFunction,draw.kind==EcstasyDrawKind::FogPass ? 5:6);
+    gl.Uniform1i(p.texturing,1);
+    gl.Uniform1i(p.alphaTest,0);
+    gl.Uniform1f(p.lodScale,draw.target->format==0x31 ? 16777215.0f:65535.0f);
+    gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
+    DrawFullScreenTriangle(s);
+    if(s.debug) {
+        static bool logged=false;
+        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] fog/focus palette pass active\n");}
+    }
+    ++s.statistics.drawBatches;
+    return true;
+}
+
+// A triangle whose UV spans the feedback rectangle; the geometry is the same
+// oversized clip-space triangle used by the palette pass.
+void DrawUvTriangle(Storage& s,const std::array<float,4>& rectangle,
+    const std::array<float,4>& color)
+{
+    GLProcs& gl=s.gl;
+    const float u0=rectangle[0],v0=rectangle[1],u1=rectangle[2],v1=rectangle[3];
+    EcstasyNativeVertex triangle[3]={
+        {{{-1.0f,-1.0f,0.0f,1.0f}},{{u0,v0,1.0f}},color},
+        {{{ 3.0f,-1.0f,0.0f,1.0f}},{{u0+2.0f*(u1-u0),v0,1.0f}},color},
+        {{{-1.0f, 3.0f,0.0f,1.0f}},{{u0,v0+2.0f*(v1-v0),1.0f}},color}
+    };
+    gl.BindVertexArray(s.vao);
+    gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
+    gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(sizeof(triangle)),triangle,GL_STREAM_DRAW);
+    gl.DrawArrays(GL_TRIANGLES,0,3);
+}
+
+// Black-and-white (function 9) and destination filter (function 10). Both
+// read an immutable copy of the current frame colour taken when their
+// feedback group starts. The destination filter also samples its authored
+// FilterGrey source.
+bool RenderFeedbackPass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCommand& draw,
+    std::uint32_t& copiedGroup)
+{
+    GLProcs& gl=s.gl;
+    if(!draw.target || draw.target->id<0 || draw.target->id>=7 || !draw.feedbackGroup)return false;
+    if(!s.scene.complete || !s.scene.feedback.complete)return false;
+    const auto region=ecstasyNativeFeedbackRegion(*draw.target,s.width,s.height,
+        s.logicalWidth,s.logicalHeight,frame.DisplayTranslation());
+    if(region.scissor[2]<=0 || region.scissor[3]<=0)return true;
+
+    if(draw.feedbackGroup!=copiedGroup) {
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.feedback.fbo);
+        gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+            0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+            GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        copiedGroup=draw.feedbackGroup;
+    }
+
+    const bool destination=draw.kind==EcstasyDrawKind::DestinationFilterPass;
+    if(destination) {
+        if(!draw.texture)return false;
+        auto& resolved=ResolveTexture(s,*draw.texture,false);
+        for(unsigned int unit=0;unit<2;++unit) {
+            gl.ActiveTexture(GL_TEXTURE0+unit);
+            gl.BindTexture(GL_TEXTURE_2D,resolved.id);
+            gl.BindSampler(unit,resolved.samplers[unit]);
+        }
+    } else {
+        for(unsigned int unit=0;unit<2;++unit) {
+            gl.ActiveTexture(GL_TEXTURE0+unit);
+            gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
+            gl.BindSampler(unit,s.linearSampler);
+        }
+    }
+    gl.ActiveTexture(GL_TEXTURE2);
+    gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
+    gl.BindSampler(2,s.linearSampler);
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
+    const int vx=static_cast<int>(std::floor(region.viewport[0]));
+    const int vy=static_cast<int>(std::floor(region.viewport[1]));
+    const int vw=static_cast<int>(std::ceil(region.viewport[0]+region.viewport[2]))-vx;
+    const int vh=static_cast<int>(std::ceil(region.viewport[1]+region.viewport[3]))-vy;
+    gl.Viewport(vx,vy,vw,vh);
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Scissor(region.scissor[0],region.scissor[1],region.scissor[2],region.scissor[3]);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.DepthMask(0);
+    gl.Disable(GL_BLEND);
+
+    auto& p=s.program;
+    gl.UseProgram(p.id);
+    gl.Uniform1i(p.textureFunction,destination ? 10:9);
+    gl.Uniform1i(p.texturing,1);
+    gl.Uniform1i(p.alphaTest,0);
+    gl.Uniform1f(p.qScale,0.0f);
+    gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
+    std::array<float,4> tint{{1.0f,1.0f,1.0f,1.0f}};
+    if(destination) {
+        const auto* wire=(draw.texture->descriptor ? draw.texture->descriptor->authoredRecord:nullptr);
+        int minification=0;
+        float lodScale=1.0f,lodK=0.0f;
+        if(wire) {
+            minification=s.textureFilter==EcstasyTextureFilter::Authored ? wire[0x70]:-2;
+            std::int32_t mipK=static_cast<std::int32_t>(ReadWireU16(wire+0x72)&0xfff);
+            if(mipK&0x800)mipK-=0x1000;
+            lodScale=static_cast<float>(1u<<wire[0x71]);
+            lodK=static_cast<float>(mipK)*0.0625f;
+        }
+        gl.Uniform1i(p.minification,minification);
+        gl.Uniform1f(p.lodScale,lodScale);
+        gl.Uniform1f(p.lodK,lodK);
+        gl.Uniform1f(p.filterScale,static_cast<float>(draw.screenFilter.fixedAlpha)/128.0f);
+        for(std::size_t lane=0;lane<4;++lane)
+            tint[lane]=static_cast<float>(draw.screenFilter.color[lane])/128.0f;
+    } else {
+        gl.Uniform1i(p.minification,0);
+        gl.Uniform1f(p.lodScale,1.0f);
+        gl.Uniform1f(p.lodK,0.0f);
+        gl.Uniform1f(p.filterScale,1.0f);
+    }
+    DrawUvTriangle(s,region.textureRectangle,tint);
+    if(s.debug) {
+        static bool logged=false;
+        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] colour feedback pass active (%s)\n",
+            destination ? "destination filter":"black and white");}
+    }
+    ++s.statistics.drawBatches;
+    return true;
+}
+
+// Native two-pass depth of field (Vulkan texture functions 7 and 8). Six
+// jittered taps are accumulated into a half-resolution image, then a single
+// bilinear composite blends that image back over the scene. Offsets are in
+// native source pixels, matching the original GS sampling pattern.
+bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCommand& draw,
+    std::uint32_t& copiedFeedbackGroup)
+{
+    GLProcs& gl=s.gl;
+    if(!draw.focus || !draw.target || draw.target->id<0 || draw.target->id>=7)return false;
+    const auto& extent=frame.SourceDisplayExtent();
+    if(!extent[0] || !extent[1])return false;
+    if(!s.scene.complete || !s.scene.feedback.complete || !s.scene.focusBlur.complete)return false;
+    const auto& focus=*draw.focus;
+    // Complete 48-byte JitterOffsets PAL2DA750, matched to Beta2D1D20.
+    static constexpr float jitter[6][2]={{0,0},{2,2},{2,0},{2,2},{0,2},{0,0}};
+    if(focus.numPasses<0 || focus.numPasses>6)return false;
+
+    // Resolve the current scene into the feedback copy so the multisampled
+    // colour attachment is never sampled while it is still the draw target.
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.feedback.fbo);
+    gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+        0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    // The feedback copy now holds the pre-composite scene; a later colour
+    // feedback pass must take its own snapshot.
+    copiedFeedbackGroup=0;
+
+    auto& p=s.program;
+    const int halfWidth=static_cast<int>(s.scene.focusBlur.width);
+    const int halfHeight=static_cast<int>(s.scene.focusBlur.height);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.focusBlur.fbo);
+    gl.Viewport(0,0,halfWidth,halfHeight);
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.DepthMask(0);
+    gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    // GS ALPHA equation 0x01020200: Cs*Ac + Cd*(1-Ac).
+    gl.Enable(GL_BLEND);
+    gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+    gl.BlendFuncSeparate(GL_CONSTANT_ALPHA,GL_ONE_MINUS_CONSTANT_ALPHA,GL_ONE,GL_ZERO);
+    const float tapBlend=static_cast<float>(focus.jitterBlend)/128.0f;
+    gl.BlendColor(tapBlend,tapBlend,tapBlend,tapBlend);
+    for(unsigned int unit=0;unit<3;++unit) {
+        gl.ActiveTexture(GL_TEXTURE0+unit);
+        gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
+        gl.BindSampler(unit,s.linearSampler);
+    }
+    gl.UseProgram(p.id);
+    gl.Uniform1i(p.textureFunction,7);
+    gl.Uniform1i(p.texturing,1);
+    gl.Uniform1i(p.alphaTest,0);
+    gl.Uniform1i(p.minification,-1);
+    gl.Uniform1f(p.lodScale,1.0f);
+    gl.Uniform1f(p.lodK,0.0f);
+    gl.Uniform1f(p.qScale,0.0f);
+    gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
+    for(std::int32_t index=0;index<focus.numPasses;++index) {
+        const float u=(jitter[index][0]-1.0f)/static_cast<float>(extent[0]);
+        const float v=(jitter[index][1]-1.0f)/static_cast<float>(extent[1]);
+        DrawUvTriangle(s,{{u,v,u+1.0f,v+1.0f}},{{1.0f,1.0f,1.0f,1.0f}});
+    }
+
+    // Composite the accumulated half-resolution taps back into the scene.
+    gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
+    gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Scissor(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
+    ApplyBlend(gl,DecodeBlend(draw.rasterState[0]),
+        static_cast<float>(focus.compositeBlend[4])/128.0f);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.DepthMask(0);
+    for(unsigned int unit=0;unit<3;++unit) {
+        gl.ActiveTexture(GL_TEXTURE0+unit);
+        gl.BindTexture(GL_TEXTURE_2D,s.scene.focusBlur.colorTexture);
+        gl.BindSampler(unit,s.linearSampler);
+    }
+    gl.Uniform1i(p.textureFunction,8);
+    gl.Uniform1i(p.minification,-1);
+    const float u=focus.compositeOffsetPixels[0]/static_cast<float>(extent[0]);
+    const float v=focus.compositeOffsetPixels[1]/static_cast<float>(extent[1]);
+    DrawUvTriangle(s,{{u,v,u+1.0f,v+1.0f}},{{1.0f,1.0f,1.0f,1.0f}});
+    ++s.statistics.drawBatches;
+    if(s.debug) {
+        static bool logged=false;
+        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] depth-of-field pass active\n");}
+    }
+    return true;
+}
+
+// Native sun-depth tiles. Vulkan defers the readback behind a fence and
+// publishes at the next completed frame; OpenGL is synchronous, so the same
+// source tiles are read from the completed scene depth here. Sample positions
+// retain the native target grid and display calibration translation.
+void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
+{
+    const auto& requests=frame.DepthTransfers();
+    if(requests.empty())return;
+    if(!s.scene.complete || !s.scene.depthCopyFbo || !s.scene.depthCopyTexture)return;
+    GLProcs& gl=s.gl;
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
+    gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+        0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+        GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.depthCopyFbo);
+
+    const double scaleX=static_cast<double>(s.width)/s.logicalWidth;
+    const double scaleY=static_cast<double>(s.height)/s.logicalHeight;
+    const auto translation=frame.DisplayTranslation();
+    const double translationX=translation[0]*s.width;
+    const double translationY=translation[1]*s.height;
+    const auto clipCoordinate=[](double coordinate,std::uint32_t extent) {
+        return static_cast<int>(std::clamp(coordinate,0.0,static_cast<double>(extent)));
+    };
+    const auto sampleX=[&](const EcstasyDepthTransfer& request,int index) {
+        const float source=static_cast<float>(static_cast<std::int64_t>(request.x)+index)+0.5f;
+        return (static_cast<float>(request.targetLeft)+source*request.nativeSampleScale)*
+            scaleX+translationX;
+    };
+    const auto sampleY=[&](const EcstasyDepthTransfer& request,int index) {
+        const float source=static_cast<float>(static_cast<std::int64_t>(request.y)+index)+0.5f;
+        return (static_cast<float>(request.targetTop)+source*request.nativeSampleScale)*
+            scaleY+translationY;
+    };
+
+    std::vector<float> pixels;
+    gl.PixelStorei(GL_PACK_ALIGNMENT,4);
+    if(s.debug && !requests.empty()) {
+        static bool logged=false;
+        if(!logged) {logged=true;std::fprintf(stderr,"[OpenGL] sun depth readback active (%zu tiles)\n",requests.size());}
+    }
+    for(const auto& request:requests) {
+        if(!request.destination || request.width<=0 || request.height<=0)continue;
+        const int left=clipCoordinate(std::floor(sampleX(request,0)),s.width);
+        const int top=clipCoordinate(std::floor(sampleY(request,0)),s.height);
+        const int right=clipCoordinate(std::floor(sampleX(request,request.width-1))+1.0,s.width);
+        const int bottom=clipCoordinate(std::floor(sampleY(request,request.height-1))+1.0,s.height);
+        const int readWidth=right-left,readHeight=bottom-top;
+        pixels.clear();
+        if(readWidth>0 && readHeight>0) {
+            pixels.resize(static_cast<std::size_t>(readWidth)*static_cast<std::size_t>(readHeight));
+            gl.ReadPixels(left,top,readWidth,readHeight,GL_DEPTH_COMPONENT,GL_FLOAT,pixels.data());
+        }
+        auto completed=*request.destination;
+        bool valid=true;
+        for(int y=0;y<request.height;++y) {
+            for(int x=0;x<request.width;++x) {
+                const int pixelX=static_cast<int>(std::floor(sampleX(request,x)))-left;
+                const int pixelY=static_cast<int>(std::floor(sampleY(request,y)))-top;
+                // Pixels outside the attachment are clear sky, never a
+                // clamped border sample.
+                std::uint32_t value=request.maximumDepth;
+                if(pixelX>=0 && pixelY>=0 && pixelX<readWidth && pixelY<readHeight) {
+                    const float depth=pixels[static_cast<std::size_t>(pixelY)*
+                        static_cast<std::size_t>(readWidth)+static_cast<std::size_t>(pixelX)];
+                    if(!std::isfinite(depth) || depth<0.0f || depth>1.0f) {
+                        valid=false;
+                    } else {
+                        value=static_cast<std::uint32_t>(std::llround(
+                            (1.0-static_cast<double>(depth))*request.maximumDepth));
+                    }
+                }
+                completed.values[static_cast<std::size_t>(y)*static_cast<std::size_t>(request.width)+
+                    static_cast<std::size_t>(x)]=value;
+            }
+        }
+        if(!valid)
+            std::fprintf(stderr,"[OpenGL] sun depth tile contains an invalid sample\n");
+        completed.bounds=request.sampleBounds;
+        *request.destination=completed;
+    }
 }
 
 } // namespace
@@ -806,6 +1276,17 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
 
+    // 256x1 RGBA32F palette for the fog/focus depth lookup. Alpha is stored
+    // in the native 128-unit range, so a float texture is required.
+    gl.GenTextures(1,&s.paletteTexture);
+    gl.BindTexture(GL_TEXTURE_2D,s.paletteTexture);
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,256,1,0,GL_RGBA,GL_FLOAT,nullptr);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
+
     EnsureProgram(s);
     EnsureBuffers(s);
     CheckError(s,"initialisation");
@@ -825,6 +1306,7 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     s.targets.clear();
     DestroyScene(s);
     if(s.white.id)gl.DeleteTextures(1,&s.white.id);
+    if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
@@ -846,8 +1328,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     ++s.frameNumber;
     s.statistics=EcstasyFrameStatistics{};
     EnsureScene(s);
-    if(s.previousNeeded && !s.scene.previous.fbo)
-        CreateColorTarget(s,s.scene.previous,s.width,s.height,false);
 
     EnsureProgram(s);
     EnsureBuffers(s);
@@ -859,10 +1339,22 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     // Offscreen targets are cleared the first time a frame draws into them,
     // exactly like the Vulkan passes that begin with a clear.
     std::vector<int> clearedTargets;
+    bool copiedDepth=false;
+    std::uint32_t copiedFeedbackGroup=0;
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
 
     for(const auto& draw:frame.Commands()) {
         if(IsPostProcessKind(draw.kind)) {
+            if((draw.kind==EcstasyDrawKind::FogPass || draw.kind==EcstasyDrawKind::FocusMaskPass) &&
+               RenderPalettePass(s,frame,draw,copiedDepth))
+                continue;
+            if((draw.kind==EcstasyDrawKind::BlackAndWhitePass ||
+                draw.kind==EcstasyDrawKind::DestinationFilterPass) &&
+               RenderFeedbackPass(s,frame,draw,copiedFeedbackGroup))
+                continue;
+            if(draw.kind==EcstasyDrawKind::DepthOfFieldPass &&
+               RenderDepthOfFieldPass(s,frame,draw,copiedFeedbackGroup))
+                continue;
             const auto index=static_cast<std::size_t>(draw.kind);
             if(index<std::size(s.warnedUnsupported) && !s.warnedUnsupported[index]) {
                 s.warnedUnsupported[index]=true;
@@ -883,7 +1375,18 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(draw.target->id>=7 &&
            std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
             clearedTargets.push_back(draw.target->id);
-            ClearTarget(s,fbo);
+            const auto found=s.targets.find(draw.target->id);
+            if(found!=s.targets.end()) {
+                auto& target=found->second;
+                if(draw.target->id==14) {
+                    // The environment target is updated partially; retain
+                    // every untouched face from the previous frame.
+                    if(!target.initialized) {ClearTarget(s,fbo);target.initialized=true;}
+                    else ClearDepthTarget(s,fbo);
+                } else {
+                    ClearTarget(s,fbo);target.initialized=true;
+                }
+            }
         }
         gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
 
@@ -930,18 +1433,27 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.Uniform1f(p.lodScale,prep.lodScale);
         gl.Uniform1f(p.lodK,prep.lodK);
         gl.Uniform1f(p.qScale,draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
+        if(prep.hasGlyphBounds)
+            gl.Uniform4f(p.glyphBounds,prep.glyphBounds[0],prep.glyphBounds[1],
+                prep.glyphBounds[2],prep.glyphBounds[3]);
+        else gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
 
         gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
         gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(prep.vertices.size()*sizeof(EcstasyNativeVertex)),
             prep.vertices.data(),GL_STREAM_DRAW);
         gl.BufferData(GL_ELEMENT_ARRAY_BUFFER,static_cast<long long>(prep.indices.size()*sizeof(std::uint32_t)),
             prep.indices.data(),GL_STREAM_DRAW);
-        gl.DrawElements(GL_TRIANGLES,static_cast<int>(prep.indices.size()),GL_UNSIGNED_INT,nullptr);
+        gl.DrawElements(prep.lineTopology ? GL_LINES:GL_TRIANGLES,
+            static_cast<int>(prep.indices.size()),GL_UNSIGNED_INT,nullptr);
         ++s.statistics.drawBatches;
         if(draw.kind==EcstasyDrawKind::ParticleGroup && draw.particleGroup)
             s.statistics.particles+=draw.particleGroup->size();
     }
     CheckError(s,"scene draws");
+
+    // Publish any native source-depth tiles from the completed scene before
+    // the depth attachment is retired for presentation.
+    PublishDepthTransfers(s,frame);
 
     // Resolve the scene, keep a copy for next frame's feedback effects, then
     // present with the single vertical flip between Vulkan and GL window space.

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace hp2 {
 
@@ -89,6 +90,23 @@ Viewport resolveViewport(const EcstasyRenderTarget& target,std::int32_t destinat
 std::uint16_t readU16(const std::uint8_t* p)
 {
     return static_cast<std::uint16_t>(p[0]|(p[1]<<8));
+}
+
+float readFloat(const std::uint8_t* p)
+{
+    float value;
+    std::memcpy(&value,p,sizeof(value));
+    return value;
+}
+
+// 5-bit authored GS channel to the 128-unit shader range. The Vulkan raw
+// solid vertex stores packed/16; the fragment shader decides the final
+// modulation, so the exact same scale is used here.
+std::array<float,4> solidColor(std::uint16_t packed,float alphaScale)
+{
+    return {static_cast<float>(packed&31u)/16.0f,
+            static_cast<float>((packed>>5)&31u)/16.0f,
+            static_cast<float>((packed>>10)&31u)/16.0f,alphaScale};
 }
 
 } // namespace
@@ -184,6 +202,18 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
         mipK=0;
     out.lodK=static_cast<float>(mipK)*0.0625f;
 
+    // Authored glyph atlas bounds (Vulkan lines 11077-11086). Clamping the
+    // sampled UV to this cell stops filtered fonts from bleeding into the
+    // neighbouring glyph at higher output resolutions.
+    if(draw.kind==EcstasyDrawKind::FlailerPolygon && draw.polygon) {
+        const auto& bounds=draw.polygon->glyphSamplingBounds;
+        if(bounds[2]>0.0f && bounds[3]>0.0f && bounds[0]>0.0f && bounds[1]>0.0f &&
+           bounds[2]>=bounds[0] && bounds[3]>=bounds[1] &&
+           bounds[2]<=1.0f && bounds[3]<=1.0f) {
+            out.glyphBounds=bounds;out.hasGlyphBounds=true;
+        }
+    }
+
     // Blend override (Vulkan lines 11160-11173).
     if((draw.kind==EcstasyDrawKind::SolidStrip || draw.kind==EcstasyDrawKind::WorldStrip ||
         draw.kind==EcstasyDrawKind::WorldPolygon || particle || mirrorOverlay || screenPolygon) &&
@@ -278,36 +308,89 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
     } else if(draw.kind==EcstasyDrawKind::SolidStrip || reflection || specular) {
         if(!draw.strip || draw.strip->positions.empty())return out;
         const auto& strip=*draw.strip;
-        const auto& triOrder=strip.nativeTriangleOrder;
-        const std::size_t triCount=triOrder.size()/3;
-        const std::uint32_t first=static_cast<std::uint32_t>(out.vertices.size());
-        std::vector<std::uint32_t> remap(static_cast<std::size_t>(strip.positions.size()),
-            UINT32_MAX);
-        for(std::size_t t=0;t<triCount;++t) {
-            for(int i=0;i<3;++i) {
-                const auto vi=triOrder[t*3+i];
-                if(vi>=strip.positions.size())continue;
-                std::uint32_t index=remap[vi];
-                if(index==UINT32_MAX) {
-                    const auto& p=strip.positions[vi];
-                    float in[3]={p[0],p[1],p[2]};
-                    std::array<float,3> uv{{0.0f,0.0f,1.0f}};
-                    if(vi<strip.textureCoordinates.size())
-                        uv={{strip.textureCoordinates[vi][0],strip.textureCoordinates[vi][1],1.0f}};
-                    std::array<float,4> color{{1.0f,1.0f,1.0f,1.0f}};
-                    if(vi<strip.colors.size()) {
-                        const auto c=strip.colors[vi];
-                        color={static_cast<float>((c>>10)&31u)*(255.0f/31.0f)/128.0f,
-                               static_cast<float>((c>>5)&31u)*(255.0f/31.0f)/128.0f,
-                               static_cast<float>(c&31u)*(255.0f/31.0f)/128.0f,1.0f};
-                    }
-                    index=push(position(in),uv,color);
-                    remap[vi]=index;
+        // Texture animation scroll (Vulkan lines 11325-11342). It is added to
+        // the authored ST before perspective division by the shading path.
+        std::array<float,2> scroll{{0.0f,0.0f}};
+        if(!reflection) {
+            const auto* textureRecord=draw.orderingTexture ?
+                (draw.orderingTexture->descriptor ? draw.orderingTexture->descriptor->authoredRecord:nullptr):
+                (draw.texture && draw.texture->descriptor ? draw.texture->descriptor->authoredRecord:nullptr);
+            const auto scrollMode=textureRecord ? static_cast<std::int8_t>(textureRecord[0x79]):0;
+            if(scrollMode) {
+                const bool override=textureAnimationScrollSpeed[0]!=0.0f ||
+                    textureAnimationScrollSpeed[1]!=0.0f;
+                for(std::size_t axis=0;axis<2;++axis) {
+                    const auto rate=override ? textureAnimationScrollSpeed[axis]/
+                        static_cast<float>(static_cast<std::int16_t>(readU16(textureRecord+0x24+axis*2))):
+                        readFloat(textureRecord+0x7c+axis*4);
+                    scroll[axis]=TextureInfo::GetScroll(frame.TextureTime(),rate,
+                        override ? textureAnimationScrollMode:scrollMode,
+                        override ? textureAnimationScrollInterval:readFloat(textureRecord+0x84));
                 }
-                out.indices.push_back(index);
             }
         }
-        (void)first;
+        const bool lit=(draw.drawFlags&0xc0u)!=0;
+        const bool shade=reflection || lit || draw.alphaScale!=1.0f ||
+            scroll[0]!=0.0f || scroll[1]!=0.0f;
+        const bool canShade=draw.lightContext && draw.lightMaterial;
+        const bool wireframe=(draw.nativeRenderEggState&EcstasyRenderEggWireframe)!=0;
+        out.lineTopology=wireframe;
+        std::vector<std::uint32_t> remap(static_cast<std::size_t>(strip.positions.size()),
+            UINT32_MAX);
+        const auto emit=[&](std::size_t vi) {
+            if(vi>=strip.positions.size())return;
+            std::uint32_t index=remap[vi];
+            if(index==UINT32_MAX) {
+                const auto& p=strip.positions[vi];
+                float in[3]={p[0],p[1],p[2]};
+                const std::uint16_t packed=vi<strip.colors.size() ? strip.colors[vi]:0u;
+                std::array<float,3> normal{{0.0f,0.0f,0.0f}};
+                if(vi<strip.normals.size())normal=strip.normals[vi];
+                std::array<float,3> uv{{0.0f,0.0f,1.0f}};
+                if(vi<strip.textureCoordinates.size())
+                    uv={{strip.textureCoordinates[vi][0],strip.textureCoordinates[vi][1],1.0f}};
+                std::array<float,4> color=solidColor(packed,draw.alphaScale);
+                if(shade && canShade) {
+                    if(reflection) {
+                        const auto reflected=EcstasyReflectVertex(*draw.lightContext,*draw.lightMaterial,
+                            in,normal.data(),packed,draw.drawFlags);
+                        uv={{reflected.uv[0],reflected.uv[1],1.0f}};
+                        color=reflected.color;
+                        // Vulkan mode&2 folds a current-target sample's
+                        // alpha into the 128-unit range.
+                        if(targetSample)color[3]*=128.0f/255.0f;
+                    } else {
+                        uv[0]+=scroll[0];uv[1]+=scroll[1];
+                        if(lit) {
+                            color=EcstasyLitVertexColor(*draw.lightContext,*draw.lightMaterial,
+                                in,normal.data(),packed,draw.drawFlags);
+                            color[3]*=draw.alphaScale;
+                        }
+                    }
+                } else if(shade) {
+                    // No lighting context: still honour the scroll/alpha
+                    // pass-through that the native shader would apply.
+                    uv[0]+=scroll[0];uv[1]+=scroll[1];
+                }
+                index=push(position(in),uv,color);
+                remap[vi]=index;
+            }
+            out.indices.push_back(index);
+        };
+        if(wireframe) {
+            // Original AttachMicroCode wireframe is GS LINE_STRIP over the
+            // source FIFO, not triangle outlines. ADC1 still suppresses the
+            // segment for a disabled vertex.
+            for(std::size_t current=1;current<strip.positions.size();++current) {
+                if(current<64 && (strip.drawDisableMask&(std::uint64_t(1)<<current)))continue;
+                emit(current-1);emit(current);
+            }
+        } else {
+            const auto& triOrder=strip.nativeTriangleOrder;
+            const std::size_t triCount=triOrder.size()/3;
+            for(std::size_t t=0;t<triCount;++t)
+                for(int i=0;i<3;++i)emit(triOrder[t*3+i]);
+        }
     } else {
         if(!draw.polygon || draw.polygon->vertices.size()<4)return out;
         const std::size_t polygonIndices[]={0,1,3,1,2,3};

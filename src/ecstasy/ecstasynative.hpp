@@ -45,6 +45,12 @@ struct EcstasyNativeDraw {
     float lodScale{1.0f};   // push-constant LOD scale (1<<MMIN shift, 1 for target samples)
     float textureQScale{};  // per-draw projected-Q scale for the LOD computation
     float lodK{};           // textureLod[1] = mipK * 0.0625
+    // Authored glyph atlas cell (min u/v, max u/v). When hasGlyphBounds is
+    // set the fragment shader must clamp sampling to this rectangle so higher
+    // resolution filtering never bleeds into the neighbouring cell.
+    std::array<float,4> glyphBounds{};
+    bool hasGlyphBounds{};
+    bool lineTopology{};    // indices form GL_LINES pairs (wireframe solid)
     bool valid{};
 };
 
