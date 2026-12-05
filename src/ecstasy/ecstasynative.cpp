@@ -171,7 +171,8 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
     if(draw.kind==EcstasyDrawKind::FlailerPolygon)out.minification=-1;
 
     // Texture LOD (Vulkan lines 11145-11159).
-    out.lodScale=draw.textureQScale;
+    out.textureQScale=draw.textureQScale;
+    out.lodScale=hasWire && !targetSample ? static_cast<float>(1u<<(wire[0x71]&3u)):1.0f;
     std::int32_t mipK=0;
     if(hasWire) {
         mipK=static_cast<std::int32_t>(readU16(wire+0x72)&0xfff);

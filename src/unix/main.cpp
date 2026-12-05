@@ -625,7 +625,7 @@ private:
         if(graphicsIsVulkan_) {
             SDL_Vulkan_GetDrawableSize(window_,&width,&height);
         } else {
-            SDL_GetWindowSize(window_,&width,&height);
+            SDL_GL_GetDrawableSize(window_,&width,&height);
         }
         clientWidth_=static_cast<std::uint32_t>(std::max(0,width));
         clientHeight_=static_cast<std::uint32_t>(std::max(0,height));

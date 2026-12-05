@@ -1,9 +1,15 @@
-// OpenGL graphics backend for Ecstasy.
-// Step 1: textured screen polygon rendering for UI/menu.
-// No SDL dependency: the host passes window/context lifecycle callbacks.
+// OpenGL 3.3 core backend for Ecstasy.
 //
-// OpenGL functions are loaded at runtime via the getProcAddress callback
-// (SDL_GL_GetProcAddress on Unix). No libGL link, no GLAD/GLEW.
+// Geometry is preprocessed on the CPU by the shared native transform
+// (ecstasynative.cpp), exactly as the Vulkan backend does, so every vertex
+// arrives here in Vulkan clip conventions: y down, z in [0,1], viewport and
+// scissor with a top-left origin. All offscreen rendering keeps those
+// conventions untouched (an FBO row 0 is the "top" row in both APIs); the
+// only flip happens when the finished scene is blitted to the window.
+// The vertex shader remaps z to GL's [-w,w] clip range.
+//
+// The host owns the window and context. GL entry points are loaded through
+// the getProcAddress callback; there is no libGL link and no loader library.
 
 #include "indep/inc/Ecstasy.hpp"
 #include "indep/inc/NativeRenderSettings.hpp"
@@ -15,9 +21,12 @@
 #include "ecstasogl_shaders.hpp"
 #include "ecstasynative.hpp"
 #include <GL/glcorearb.h>
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -25,30 +34,41 @@ namespace hp2 {
 
 namespace {
 
-// OpenGL function pointers loaded at runtime.
+// Tokens that are not part of the GL 3.3 core header.
+constexpr unsigned int kTextureMaxAnisotropy=0x84FE;
+constexpr unsigned int kMaxTextureMaxAnisotropy=0x84FF;
+constexpr unsigned int kDebugOutput=0x92E0;
+constexpr unsigned int kDebugOutputSynchronous=0x8242;
+constexpr unsigned int kDebugSeverityHigh=0x9146;
+constexpr unsigned int kDebugSeverityMedium=0x9147;
+
 struct GLProcs {
     void (*ClearColor)(float,float,float,float){};
+    void (*ClearDepth)(double){};
     void (*Clear)(unsigned int){};
     void (*Viewport)(int,int,int,int){};
     void (*Enable)(unsigned int){};
     void (*Disable)(unsigned int){};
-    void (*BlendFunc)(unsigned int,unsigned int){};
-    void (*BlendEquation)(unsigned int){};
+    void (*BlendFuncSeparate)(unsigned int,unsigned int,unsigned int,unsigned int){};
+    void (*BlendEquationSeparate)(unsigned int,unsigned int){};
     void (*BlendColor)(float,float,float,float){};
     void (*Scissor)(int,int,int,int){};
     void (*DepthFunc)(unsigned int){};
-    void (*DepthMask)(bool){};
-    void (*ColorMask)(bool,bool,bool,bool){};
+    void (*DepthMask)(unsigned char){};
+    void (*ColorMask)(unsigned char,unsigned char,unsigned char,unsigned char){};
     void (*ActiveTexture)(unsigned int){};
     void (*BindTexture)(unsigned int,unsigned int){};
     void (*TexParameteri)(unsigned int,unsigned int,int){};
     void (*TexImage2D)(unsigned int,int,int,int,int,int,unsigned int,unsigned int,const void*){};
-    void (*GenerateMipmap)(unsigned int){};
     void (*DeleteTextures)(int,const unsigned int*){};
     void (*GenTextures)(int,unsigned int*){};
     void (*PixelStorei)(unsigned int,int){};
-    void (*CreateProgram)(){};
-    unsigned int (*CreateProgramId)(){};
+    void (*GenSamplers)(int,unsigned int*){};
+    void (*DeleteSamplers)(int,const unsigned int*){};
+    void (*BindSampler)(unsigned int,unsigned int){};
+    void (*SamplerParameteri)(unsigned int,unsigned int,int){};
+    void (*SamplerParameterf)(unsigned int,unsigned int,float){};
+    unsigned int (*CreateProgram)(){};
     void (*DeleteProgram)(unsigned int){};
     unsigned int (*CreateShader)(unsigned int){};
     void (*DeleteShader)(unsigned int){};
@@ -64,8 +84,6 @@ struct GLProcs {
     int (*GetUniformLocation)(unsigned int,const char*){};
     void (*Uniform1i)(int,int){};
     void (*Uniform1f)(int,float){};
-    void (*Uniform4f)(int,float,float,float,float){};
-    void (*UniformMatrix4fv)(int,int,bool,const float*){};
     void (*GenVertexArrays)(int,unsigned int*){};
     void (*DeleteVertexArrays)(int,const unsigned int*){};
     void (*BindVertexArray)(unsigned int){};
@@ -73,181 +91,149 @@ struct GLProcs {
     void (*DeleteBuffers)(int,const unsigned int*){};
     void (*BindBuffer)(unsigned int,unsigned int){};
     void (*BufferData)(unsigned int,long long,const void*,unsigned int){};
-    void (*VertexAttribPointer)(unsigned int,int,unsigned int,bool,int,const void*){};
+    void (*VertexAttribPointer)(unsigned int,int,unsigned int,unsigned char,int,const void*){};
     void (*EnableVertexAttribArray)(unsigned int){};
-    void (*DisableVertexAttribArray)(unsigned int){};
-    void (*DrawArrays)(unsigned int,int,int){};
     void (*DrawElements)(unsigned int,int,unsigned int,const void*){};
-    void (*Flush)(){};
     void (*Finish)(){};
+    unsigned int (*GetError)(){};
+    void (*GetIntegerv)(unsigned int,int*){};
     const unsigned char* (*GetString)(unsigned int){};
+    const unsigned char* (*GetStringi)(unsigned int,unsigned int){};
+    void (*ReadPixels)(int,int,int,int,unsigned int,unsigned int,void*){};
     void (*DebugMessageCallback)(void(*)(unsigned int,unsigned int,unsigned int,
         unsigned int,int,const char*,const void*),const void*){};
-    void (*DebugMessageControl)(unsigned int,unsigned int,unsigned int,
-        int,const unsigned int*,bool){};
-    // Framebuffer objects.
     void (*BindFramebuffer)(unsigned int,unsigned int){};
     void (*DeleteFramebuffers)(int,const unsigned int*){};
     void (*GenFramebuffers)(int,unsigned int*){};
     void (*FramebufferTexture2D)(unsigned int,unsigned int,unsigned int,unsigned int,int){};
     unsigned int (*CheckFramebufferStatus)(unsigned int){};
     void (*BlitFramebuffer)(int,int,int,int,int,int,int,int,unsigned int,unsigned int){};
-    void (*ReadBuffer)(unsigned int){};
-    void (*DrawBuffer)(unsigned int){};
-    // Renderbuffers (MSAA).
     void (*GenRenderbuffers)(int,unsigned int*){};
     void (*DeleteRenderbuffers)(int,const unsigned int*){};
     void (*BindRenderbuffer)(unsigned int,unsigned int){};
-    void (*RenderbufferStorageMultisample)(unsigned int,unsigned int,unsigned int,int,int){};
+    void (*RenderbufferStorage)(unsigned int,unsigned int,int,int){};
+    void (*RenderbufferStorageMultisample)(unsigned int,int,unsigned int,int,int){};
     void (*FramebufferRenderbuffer)(unsigned int,unsigned int,unsigned int,unsigned int){};
 
     bool load(void* (*getProcAddress)(const char*))
     {
         if(!getProcAddress)return false;
-        // Explicit mapping: member name -> OpenGL function name.
-        auto sym=[&](const char* glName) -> void* {
-            return getProcAddress(glName);
+        bool complete=true;
+        auto bind=[&](auto& function,const char* name,bool required=true) {
+            function=reinterpret_cast<std::remove_reference_t<decltype(function)>>(getProcAddress(name));
+            if(!function && required) {
+                std::fprintf(stderr,"[OpenGL] missing required function %s\n",name);
+                complete=false;
+            }
         };
-        ClearColor=reinterpret_cast<decltype(ClearColor)>(sym("glClearColor"));
-        Clear=reinterpret_cast<decltype(Clear)>(sym("glClear"));
-        Viewport=reinterpret_cast<decltype(Viewport)>(sym("glViewport"));
-        Enable=reinterpret_cast<decltype(Enable)>(sym("glEnable"));
-        Disable=reinterpret_cast<decltype(Disable)>(sym("glDisable"));
-        BlendFunc=reinterpret_cast<decltype(BlendFunc)>(sym("glBlendFunc"));
-        BlendEquation=reinterpret_cast<decltype(BlendEquation)>(sym("glBlendEquation"));
-        BlendColor=reinterpret_cast<decltype(BlendColor)>(sym("glBlendColor"));
-        Scissor=reinterpret_cast<decltype(Scissor)>(sym("glScissor"));
-        DepthFunc=reinterpret_cast<decltype(DepthFunc)>(sym("glDepthFunc"));
-        DepthMask=reinterpret_cast<decltype(DepthMask)>(sym("glDepthMask"));
-        ColorMask=reinterpret_cast<decltype(ColorMask)>(sym("glColorMask"));
-        ActiveTexture=reinterpret_cast<decltype(ActiveTexture)>(sym("glActiveTexture"));
-        BindTexture=reinterpret_cast<decltype(BindTexture)>(sym("glBindTexture"));
-        TexParameteri=reinterpret_cast<decltype(TexParameteri)>(sym("glTexParameteri"));
-        TexImage2D=reinterpret_cast<decltype(TexImage2D)>(sym("glTexImage2D"));
-        GenerateMipmap=reinterpret_cast<decltype(GenerateMipmap)>(sym("glGenerateMipmap"));
-        DeleteTextures=reinterpret_cast<decltype(DeleteTextures)>(sym("glDeleteTextures"));
-        GenTextures=reinterpret_cast<decltype(GenTextures)>(sym("glGenTextures"));
-        PixelStorei=reinterpret_cast<decltype(PixelStorei)>(sym("glPixelStorei"));
-        CreateProgramId=reinterpret_cast<decltype(CreateProgramId)>(sym("glCreateProgram"));
-        DeleteProgram=reinterpret_cast<decltype(DeleteProgram)>(sym("glDeleteProgram"));
-        CreateShader=reinterpret_cast<decltype(CreateShader)>(sym("glCreateShader"));
-        DeleteShader=reinterpret_cast<decltype(DeleteShader)>(sym("glDeleteShader"));
-        ShaderSource=reinterpret_cast<decltype(ShaderSource)>(sym("glShaderSource"));
-        CompileShader=reinterpret_cast<decltype(CompileShader)>(sym("glCompileShader"));
-        AttachShader=reinterpret_cast<decltype(AttachShader)>(sym("glAttachShader"));
-        LinkProgram=reinterpret_cast<decltype(LinkProgram)>(sym("glLinkProgram"));
-        UseProgram=reinterpret_cast<decltype(UseProgram)>(sym("glUseProgram"));
-        GetShaderiv=reinterpret_cast<decltype(GetShaderiv)>(sym("glGetShaderiv"));
-        GetShaderInfoLog=reinterpret_cast<decltype(GetShaderInfoLog)>(sym("glGetShaderInfoLog"));
-        GetProgramiv=reinterpret_cast<decltype(GetProgramiv)>(sym("glGetProgramiv"));
-        GetProgramInfoLog=reinterpret_cast<decltype(GetProgramInfoLog)>(sym("glGetProgramInfoLog"));
-        GetUniformLocation=reinterpret_cast<decltype(GetUniformLocation)>(sym("glGetUniformLocation"));
-        Uniform1i=reinterpret_cast<decltype(Uniform1i)>(sym("glUniform1i"));
-        Uniform1f=reinterpret_cast<decltype(Uniform1f)>(sym("glUniform1f"));
-        Uniform4f=reinterpret_cast<decltype(Uniform4f)>(sym("glUniform4f"));
-        UniformMatrix4fv=reinterpret_cast<decltype(UniformMatrix4fv)>(sym("glUniformMatrix4fv"));
-        GenVertexArrays=reinterpret_cast<decltype(GenVertexArrays)>(sym("glGenVertexArrays"));
-        DeleteVertexArrays=reinterpret_cast<decltype(DeleteVertexArrays)>(sym("glDeleteVertexArrays"));
-        BindVertexArray=reinterpret_cast<decltype(BindVertexArray)>(sym("glBindVertexArray"));
-        GenBuffers=reinterpret_cast<decltype(GenBuffers)>(sym("glGenBuffers"));
-        DeleteBuffers=reinterpret_cast<decltype(DeleteBuffers)>(sym("glDeleteBuffers"));
-        BindBuffer=reinterpret_cast<decltype(BindBuffer)>(sym("glBindBuffer"));
-        BufferData=reinterpret_cast<decltype(BufferData)>(sym("glBufferData"));
-        VertexAttribPointer=reinterpret_cast<decltype(VertexAttribPointer)>(sym("glVertexAttribPointer"));
-        EnableVertexAttribArray=reinterpret_cast<decltype(EnableVertexAttribArray)>(sym("glEnableVertexAttribArray"));
-        DisableVertexAttribArray=reinterpret_cast<decltype(DisableVertexAttribArray)>(sym("glDisableVertexAttribArray"));
-        DrawArrays=reinterpret_cast<decltype(DrawArrays)>(sym("glDrawArrays"));
-        DrawElements=reinterpret_cast<decltype(DrawElements)>(sym("glDrawElements"));
-        Flush=reinterpret_cast<decltype(Flush)>(sym("glFlush"));
-        Finish=reinterpret_cast<decltype(Finish)>(sym("glFinish"));
-        GetString=reinterpret_cast<decltype(GetString)>(sym("glGetString"));
-        DebugMessageCallback=reinterpret_cast<decltype(DebugMessageCallback)>(sym("glDebugMessageCallback"));
-        DebugMessageControl=reinterpret_cast<decltype(DebugMessageControl)>(sym("glDebugMessageControl"));
-        BindFramebuffer=reinterpret_cast<decltype(BindFramebuffer)>(sym("glBindFramebuffer"));
-        DeleteFramebuffers=reinterpret_cast<decltype(DeleteFramebuffers)>(sym("glDeleteFramebuffers"));
-        GenFramebuffers=reinterpret_cast<decltype(GenFramebuffers)>(sym("glGenFramebuffers"));
-        FramebufferTexture2D=reinterpret_cast<decltype(FramebufferTexture2D)>(sym("glFramebufferTexture2D"));
-        CheckFramebufferStatus=reinterpret_cast<decltype(CheckFramebufferStatus)>(sym("glCheckFramebufferStatus"));
-        BlitFramebuffer=reinterpret_cast<decltype(BlitFramebuffer)>(sym("glBlitFramebuffer"));
-        ReadBuffer=reinterpret_cast<decltype(ReadBuffer)>(sym("glReadBuffer"));
-        DrawBuffer=reinterpret_cast<decltype(DrawBuffer)>(sym("glDrawBuffer"));
-        GenRenderbuffers=reinterpret_cast<decltype(GenRenderbuffers)>(sym("glGenRenderbuffers"));
-        DeleteRenderbuffers=reinterpret_cast<decltype(DeleteRenderbuffers)>(sym("glDeleteRenderbuffers"));
-        BindRenderbuffer=reinterpret_cast<decltype(BindRenderbuffer)>(sym("glBindRenderbuffer"));
-        RenderbufferStorageMultisample=reinterpret_cast<decltype(RenderbufferStorageMultisample)>(sym("glRenderbufferStorageMultisample"));
-        FramebufferRenderbuffer=reinterpret_cast<decltype(FramebufferRenderbuffer)>(sym("glFramebufferRenderbuffer"));
-        return ClearColor && Clear && Viewport && Enable && Disable &&
-               BlendFunc && Scissor && BindTexture && TexParameteri && TexImage2D &&
-               CreateProgramId && CreateShader && ShaderSource && CompileShader &&
-               AttachShader && LinkProgram && UseProgram && GetUniformLocation &&
-               GenVertexArrays && BindVertexArray && GenBuffers && BindBuffer &&
-               BufferData && VertexAttribPointer && EnableVertexAttribArray &&
-               DrawArrays && GetString &&
-               BindFramebuffer && FramebufferTexture2D && CheckFramebufferStatus &&
-               GenRenderbuffers && BindRenderbuffer && RenderbufferStorageMultisample &&
-               FramebufferRenderbuffer;
+        bind(ClearColor,"glClearColor");bind(ClearDepth,"glClearDepth");bind(Clear,"glClear");
+        bind(Viewport,"glViewport");bind(Enable,"glEnable");bind(Disable,"glDisable");
+        bind(BlendFuncSeparate,"glBlendFuncSeparate");bind(BlendEquationSeparate,"glBlendEquationSeparate");
+        bind(BlendColor,"glBlendColor");bind(Scissor,"glScissor");bind(DepthFunc,"glDepthFunc");
+        bind(DepthMask,"glDepthMask");bind(ColorMask,"glColorMask");bind(ActiveTexture,"glActiveTexture");
+        bind(BindTexture,"glBindTexture");bind(TexParameteri,"glTexParameteri");bind(TexImage2D,"glTexImage2D");
+        bind(DeleteTextures,"glDeleteTextures");bind(GenTextures,"glGenTextures");bind(PixelStorei,"glPixelStorei");
+        bind(GenSamplers,"glGenSamplers");bind(DeleteSamplers,"glDeleteSamplers");bind(BindSampler,"glBindSampler");
+        bind(SamplerParameteri,"glSamplerParameteri");bind(SamplerParameterf,"glSamplerParameterf");
+        bind(CreateProgram,"glCreateProgram");bind(DeleteProgram,"glDeleteProgram");
+        bind(CreateShader,"glCreateShader");bind(DeleteShader,"glDeleteShader");bind(ShaderSource,"glShaderSource");
+        bind(CompileShader,"glCompileShader");bind(AttachShader,"glAttachShader");bind(LinkProgram,"glLinkProgram");
+        bind(UseProgram,"glUseProgram");bind(GetShaderiv,"glGetShaderiv");bind(GetShaderInfoLog,"glGetShaderInfoLog");
+        bind(GetProgramiv,"glGetProgramiv");bind(GetProgramInfoLog,"glGetProgramInfoLog");
+        bind(GetUniformLocation,"glGetUniformLocation");bind(Uniform1i,"glUniform1i");bind(Uniform1f,"glUniform1f");
+        bind(GenVertexArrays,"glGenVertexArrays");bind(DeleteVertexArrays,"glDeleteVertexArrays");
+        bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
+        bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
+        bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
+        bind(DrawElements,"glDrawElements");bind(Finish,"glFinish");bind(GetError,"glGetError");
+        bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
+        bind(ReadPixels,"glReadPixels");
+        bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
+        bind(GenFramebuffers,"glGenFramebuffers");bind(FramebufferTexture2D,"glFramebufferTexture2D");
+        bind(CheckFramebufferStatus,"glCheckFramebufferStatus");bind(BlitFramebuffer,"glBlitFramebuffer");
+        bind(GenRenderbuffers,"glGenRenderbuffers");bind(DeleteRenderbuffers,"glDeleteRenderbuffers");
+        bind(BindRenderbuffer,"glBindRenderbuffer");bind(RenderbufferStorage,"glRenderbufferStorage");
+        bind(RenderbufferStorageMultisample,"glRenderbufferStorageMultisample");
+        bind(FramebufferRenderbuffer,"glFramebufferRenderbuffer");
+        bind(DebugMessageCallback,"glDebugMessageCallback",false); // KHR_debug, optional
+        return complete;
     }
 };
 
-// KHR_debug callback (no GLAPIENTRY in GL 3.3 core headers).
-void GlDebugMessageCallback(unsigned int source,unsigned int type,
-    unsigned int id,unsigned int severity,int length,const char* message,
-    const void* /*userParam*/)
+void GlDebugMessage(unsigned int,unsigned int,unsigned int id,unsigned int severity,
+    int,const char* message,const void*)
 {
-    const char* sev="?";
-    switch(severity) {
-        case 0x91B6: sev="HIGH";break;
-        case 0x91B7: sev="MEDIUM";break;
-        case 0x91B8: sev="LOW";break;
-        case 0x8268: sev="INFO";break;
-    }
-    std::fprintf(stderr,"[GL %s] %s (id=%u)\n",sev,message?message:"",id);
+    if(severity!=kDebugSeverityHigh && severity!=kDebugSeverityMedium)return;
+    std::fprintf(stderr,"[OpenGL] debug id=%u: %s\n",id,message?message:"");
 }
 
-} // namespace
-
-// OpenGL texture handle for a TextureInfo.
+// Everything a GL texture needs to sample like the Vulkan descriptor does.
 struct GlTexture {
     unsigned int id{};
-    std::uint32_t width{};
-    std::uint32_t height{};
-    bool uploaded{};
+    unsigned int samplers[3]{}; // authored/min, magnification, UI-linear
+    std::uint64_t signature{};
+    std::uint64_t validatedFrame{~0ull};
+    std::uint64_t lastUsedFrame{};
+    bool valid{};
+    bool failed{};
 };
 
-// OpenGL framebuffer object for a render target.
-struct GlRenderTarget {
+struct GlTextureKey {
+    const TextureInfo* source{};
+    bool repeatedPadding{true};
+    bool operator==(const GlTextureKey& other) const noexcept
+    {return source==other.source && repeatedPadding==other.repeatedPadding;}
+};
+struct GlTextureKeyHash {
+    std::size_t operator()(const GlTextureKey& key) const noexcept
+    {return std::hash<const TextureInfo*>{}(key.source)^(key.repeatedPadding ? 0x9e3779b9u:0u);}
+};
+
+// An offscreen colour/depth pair. Id 0 (the scene) additionally owns the
+// multisampled attachments and the resolved copy.
+struct GlColorTarget {
     unsigned int fbo{};
     unsigned int colorTexture{};
-    unsigned int depthTexture{};
-    std::uint32_t width{};
-    std::uint32_t height{};
+    unsigned int depthRenderbuffer{};
+    std::uint32_t width{},height{};
     bool complete{};
 };
 
-// Compiled shader program.
+struct GlScene {
+    unsigned int fbo{};          // draw target (multisampled when samples>0)
+    unsigned int colorRenderbuffer{};
+    unsigned int depthRenderbuffer{};
+    GlColorTarget resolved;      // single-sample copy used for present/readback
+    GlColorTarget previous;      // last frame, sampled by feedback effects
+    int samples{};
+    std::uint32_t width{},height{};
+    bool complete{};
+};
+
 struct GlProgram {
     unsigned int id{};
-    int locImageTexture{-1};
-    int locTextureFunction{-1};
-    int locAlphaTest{-1};
-    int locLodScale{-1};
-    int locMinification{-1};
-    int locLodK{-1};
-    int locClipMapping{-1}; // post-process only
-    int locDrawParams{-1};  // post-process only
+    int image{-1},magnified{-1},ui{-1};
+    int textureFunction{-1},alphaTest{-1},minification{-1},texturing{-1},clampTopLeft{-1};
+    int lodScale{-1},lodK{-1},qScale{-1};
     bool valid{};
 };
 
+struct GlBlendState {
+    bool enable{};
+    unsigned int source{},destination{},equation{};
+};
+
+} // namespace
+
 struct EcstasyOpenGLDevice::Storage {
-    std::uint32_t width{};
-    std::uint32_t height{};
-    std::uint32_t logicalWidth{644};
-    std::uint32_t logicalHeight{480};
+    std::uint32_t width{},height{};
+    std::uint32_t logicalWidth{644},logicalHeight{480};
     bool vsync{};
     EcstasyTextureFilter textureFilter{EcstasyTextureFilter::Authored};
     EcstasyAntialiasing antialiasing{EcstasyAntialiasing::Off};
     bool sharpScaling{};
     std::uint32_t anisotropy{1};
+    float maxAnisotropy{1.0f};
     void* nativeWindow{};
     void* context{};
     void (*makeCurrent)(void* window,void* context){};
@@ -257,603 +243,738 @@ struct EcstasyOpenGLDevice::Storage {
     void (*destroyContext)(void* context){};
     GLProcs gl{};
     bool ready{};
+    bool debug{};
+    unsigned int errorsLogged{};
+    std::uint64_t frameNumber{};
+    bool previousNeeded{};
 
-    // Shader programs.
-    GlProgram screenProgram{};
-    GlProgram postProcessProgram{};
+    GlProgram program{};
+    unsigned int linearSampler{};   // render-target sampling
+    GlTexture white{};
 
-    // Default 1x1 white texture for draws without a texture.
-    GlTexture whiteTexture{};
+    std::unordered_map<GlTextureKey,GlTexture,GlTextureKeyHash> textures{};
+    std::unordered_map<int,GlColorTarget> targets{};
+    GlScene scene{};
 
-    // Texture cache: TextureInfo* -> OpenGL texture id.
-    std::unordered_map<const TextureInfo*,GlTexture> textures{};
+    unsigned int vao{},vbo{},ibo{};
+    std::size_t vboCapacity{},iboCapacity{};
 
-    // Render target cache: target id -> OpenGL framebuffer.
-    std::unordered_map<int,GlRenderTarget> renderTargets{};
-
-    // Vertex buffer for screen polygons.
-    unsigned int vao{};
-    unsigned int vbo{};
-    std::size_t vboCapacity{};
-    unsigned int ibo{};
-    std::size_t iboCapacity{};
-
-    // MSAA renderbuffers and framebuffer for the default target.
-    int msaaSamples{};
-    unsigned int msaaFbo{};
-    unsigned int msaaColorRb{};
-    unsigned int msaaDepthRb{};
+    EcstasyFrameStatistics statistics{};
+    bool warnedUnsupported[17]{};
 };
 
+namespace {
+
+using Storage=EcstasyOpenGLDevice::Storage;
+
 // ---------------------------------------------------------------------------
-// Shader utilities (take GLProcs& explicitly)
+// Diagnostics
 // ---------------------------------------------------------------------------
 
-static unsigned int CompileShader(GLProcs& gl,unsigned int type,const char* source)
+void CheckError(Storage& s,const char* where)
 {
-    unsigned int shader=gl.CreateShader(type);
-    const char* src=source;
-    gl.ShaderSource(shader,1,&src,nullptr);
+    if(!s.debug)return;
+    for(unsigned int error=s.gl.GetError();error;error=s.gl.GetError()) {
+        if(s.errorsLogged++<64)std::fprintf(stderr,"[OpenGL] error 0x%04x after %s\n",error,where);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shaders
+// ---------------------------------------------------------------------------
+
+unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* source)
+{
+    const auto shader=gl.CreateShader(type);
+    gl.ShaderSource(shader,1,&source,nullptr);
     gl.CompileShader(shader);
-    int ok=0;gl.GetShaderiv(shader,0x8B81,&ok); // GL_COMPILE_STATUS
+    int ok=0;gl.GetShaderiv(shader,GL_COMPILE_STATUS,&ok);
     if(!ok) {
-        char log[1024]{};int len=0;
-        gl.GetShaderInfoLog(shader,sizeof(log)-1,&len,log);
-        std::fprintf(stderr,"[GL] Shader compile error: %.*s\n",len,log);
+        char log[2048]{};int length=0;
+        gl.GetShaderInfoLog(shader,sizeof(log)-1,&length,log);
+        std::fprintf(stderr,"[OpenGL] shader compile error: %.*s\n",length,log);
         gl.DeleteShader(shader);
         return 0;
     }
     return shader;
 }
 
-static unsigned int LinkProgram(GLProcs& gl,unsigned int vert,unsigned int frag)
+void EnsureProgram(Storage& s)
 {
-    unsigned int prog=gl.CreateProgramId();
-    gl.AttachShader(prog,vert);gl.AttachShader(prog,frag);
-    gl.LinkProgram(prog);
-    int ok=0;gl.GetProgramiv(prog,0x8B82,&ok); // GL_LINK_STATUS
+    if(s.program.valid)return;
+    GLProcs& gl=s.gl;
+    const auto vertex=CompileStage(gl,GL_VERTEX_SHADER,opengl::glVertexShader);
+    const auto fragment=CompileStage(gl,GL_FRAGMENT_SHADER,opengl::glFragmentShader);
+    if(!vertex || !fragment) {
+        if(vertex)gl.DeleteShader(vertex);
+        if(fragment)gl.DeleteShader(fragment);
+        throw std::runtime_error("OpenGL backend: shader compilation failed");
+    }
+    const auto id=gl.CreateProgram();
+    gl.AttachShader(id,vertex);gl.AttachShader(id,fragment);
+    gl.LinkProgram(id);
+    gl.DeleteShader(vertex);gl.DeleteShader(fragment);
+    int ok=0;gl.GetProgramiv(id,GL_LINK_STATUS,&ok);
     if(!ok) {
-        char log[1024]{};int len=0;
-        gl.GetProgramInfoLog(prog,sizeof(log)-1,&len,log);
-        std::fprintf(stderr,"[GL] Program link error: %.*s\n",len,log);
-        gl.DeleteProgram(prog);
-        return 0;
+        char log[2048]{};int length=0;
+        gl.GetProgramInfoLog(id,sizeof(log)-1,&length,log);
+        std::fprintf(stderr,"[OpenGL] program link error: %.*s\n",length,log);
+        gl.DeleteProgram(id);
+        throw std::runtime_error("OpenGL backend: shader link failed");
     }
-    return prog;
+    auto& p=s.program;
+    p.id=id;
+    p.image=gl.GetUniformLocation(id,"u_image");p.magnified=gl.GetUniformLocation(id,"u_magnified");
+    p.ui=gl.GetUniformLocation(id,"u_ui");
+    p.textureFunction=gl.GetUniformLocation(id,"u_textureFunction");
+    p.alphaTest=gl.GetUniformLocation(id,"u_alphaTest");
+    p.minification=gl.GetUniformLocation(id,"u_minification");
+    p.texturing=gl.GetUniformLocation(id,"u_texturing");
+    p.clampTopLeft=gl.GetUniformLocation(id,"u_clampTopLeft");
+    p.lodScale=gl.GetUniformLocation(id,"u_lodScale");p.lodK=gl.GetUniformLocation(id,"u_lodK");
+    p.qScale=gl.GetUniformLocation(id,"u_qScale");
+    p.valid=true;
+    gl.UseProgram(id);
+    gl.Uniform1i(p.image,0);gl.Uniform1i(p.magnified,1);gl.Uniform1i(p.ui,2);
 }
 
-static void EnsureScreenProgram(EcstasyOpenGLDevice::Storage& s)
+// ---------------------------------------------------------------------------
+// Samplers and textures
+// ---------------------------------------------------------------------------
+
+unsigned int MakeSampler(Storage& s,bool linearTexel,int mipmap /*-1 none,0 nearest,1 linear*/,
+    bool repeatS,bool repeatT,float maxLod,float anisotropy)
 {
-    if(s.screenProgram.valid)return;
     GLProcs& gl=s.gl;
-    unsigned int vert=CompileShader(gl,0x8B31,opengl::glScreenVertex);   // GL_VERTEX_SHADER
-    unsigned int frag=CompileShader(gl,0x8B30,opengl::glScreenFragment); // GL_FRAGMENT_SHADER
-    if(!vert || !frag)return;
-    unsigned int prog=LinkProgram(gl,vert,frag);
-    gl.DeleteShader(vert);gl.DeleteShader(frag);
-    if(!prog)return;
-    s.screenProgram.id=prog;
-    s.screenProgram.locImageTexture=gl.GetUniformLocation(prog,"u_imageTexture");
-    s.screenProgram.locTextureFunction=gl.GetUniformLocation(prog,"u_textureFunction");
-    s.screenProgram.locAlphaTest=gl.GetUniformLocation(prog,"u_alphaTest");
-    s.screenProgram.locLodScale=gl.GetUniformLocation(prog,"u_lodScale");
-    s.screenProgram.locMinification=gl.GetUniformLocation(prog,"u_minification");
-    s.screenProgram.locLodK=gl.GetUniformLocation(prog,"u_lodK");
-    s.screenProgram.valid=true;
+    unsigned int sampler{};
+    gl.GenSamplers(1,&sampler);
+    unsigned int minFilter=linearTexel ? GL_LINEAR:GL_NEAREST;
+    if(mipmap==0)minFilter=linearTexel ? GL_LINEAR_MIPMAP_NEAREST:GL_NEAREST_MIPMAP_NEAREST;
+    else if(mipmap==1)minFilter=linearTexel ? GL_LINEAR_MIPMAP_LINEAR:GL_NEAREST_MIPMAP_LINEAR;
+    gl.SamplerParameteri(sampler,GL_TEXTURE_MIN_FILTER,static_cast<int>(minFilter));
+    gl.SamplerParameteri(sampler,GL_TEXTURE_MAG_FILTER,linearTexel ? GL_LINEAR:GL_NEAREST);
+    gl.SamplerParameteri(sampler,GL_TEXTURE_WRAP_S,repeatS ? GL_REPEAT:GL_CLAMP_TO_EDGE);
+    gl.SamplerParameteri(sampler,GL_TEXTURE_WRAP_T,repeatT ? GL_REPEAT:GL_CLAMP_TO_EDGE);
+    gl.SamplerParameterf(sampler,GL_TEXTURE_MIN_LOD,0.0f);
+    gl.SamplerParameterf(sampler,GL_TEXTURE_MAX_LOD,maxLod);
+    if(anisotropy>1.0f)gl.SamplerParameterf(sampler,kTextureMaxAnisotropy,anisotropy);
+    return sampler;
 }
 
-static void EnsurePostProcessProgram(EcstasyOpenGLDevice::Storage& s)
+std::uint64_t HashBytes(const std::uint8_t* data,std::size_t size,std::uint64_t seed)
 {
-    if(s.postProcessProgram.valid)return;
+    std::uint64_t hash=seed^0xcbf29ce484222325ull;
+    std::size_t i=0;
+    for(;i+8<=size;i+=8) {
+        std::uint64_t word;std::memcpy(&word,data+i,8);
+        hash=(hash^word)*0x100000001b3ull;hash^=hash>>29;
+    }
+    for(;i<size;++i)hash=(hash^data[i])*0x100000001b3ull;
+    return hash;
+}
+
+// Identity of the bytes a texture decodes from. Published read-only storage
+// cannot change behind our back, so its identity is enough; anything else
+// (movie planes, animated palettes) is hashed.
+std::uint64_t ViewSignature(const TextureByteView& view,std::uint64_t seed)
+{
+    if(!view.Data())return seed;
+    if(!view.borrowed && view.owner && view.owner->PublishedReadOnly()) {
+        const auto owner=reinterpret_cast<std::uintptr_t>(view.owner.get());
+        return HashBytes(reinterpret_cast<const std::uint8_t*>(&owner),sizeof(owner),seed^view.offset^(view.size<<1));
+    }
+    return HashBytes(view.Data(),view.size,seed);
+}
+
+std::uint64_t TextureSignature(const TextureInfo& texture)
+{
+    const auto* descriptor=texture.descriptor;
+    std::uint64_t signature=0x9e3779b97f4a7c15ull;
+    if(descriptor && descriptor->authoredRecord && descriptor->authoredRecordSize>=164)
+        signature=HashBytes(descriptor->authoredRecord,164,signature);
+    signature=ViewSignature(texture.pixels,signature);
+    signature=ViewSignature(texture.palette,signature^static_cast<std::uint64_t>(texture.paletteBytes));
+    return signature^(texture.palette.nativeLinearPalette ? 1ull:0ull);
+}
+
+std::uint32_t ReadWireU32(const std::uint8_t* p)
+{
+    return static_cast<std::uint32_t>(p[0])|(static_cast<std::uint32_t>(p[1])<<8)|
+        (static_cast<std::uint32_t>(p[2])<<16)|(static_cast<std::uint32_t>(p[3])<<24);
+}
+
+void DestroyTexture(Storage& s,GlTexture& texture)
+{
+    if(texture.valid && texture.id)s.gl.DeleteTextures(1,&texture.id);
+    for(auto& sampler:texture.samplers)
+        if(texture.valid && sampler)s.gl.DeleteSamplers(1,&sampler);
+    texture=GlTexture{};
+}
+
+// Uploads the complete authored mip chain and builds the same three samplers
+// the Vulkan backend creates (min/authored, magnification, PC UI).
+bool UploadTexture(Storage& s,const TextureInfo& info,bool repeatedPadding,GlTexture& out)
+{
     GLProcs& gl=s.gl;
-    unsigned int vert=CompileShader(gl,0x8B31,opengl::glPostProcessVertex);   // GL_VERTEX_SHADER
-    unsigned int frag=CompileShader(gl,0x8B30,opengl::glPostProcessFragment); // GL_FRAGMENT_SHADER
-    if(!vert || !frag)return;
-    unsigned int prog=LinkProgram(gl,vert,frag);
-    gl.DeleteShader(vert);gl.DeleteShader(frag);
-    if(!prog)return;
-    s.postProcessProgram.id=prog;
-    s.postProcessProgram.locClipMapping=gl.GetUniformLocation(prog,"u_clipMapping");
-    s.postProcessProgram.locImageTexture=gl.GetUniformLocation(prog,"u_imageTexture");
-    s.postProcessProgram.locTextureFunction=gl.GetUniformLocation(prog,"u_textureFunction");
-    s.postProcessProgram.locDrawParams=gl.GetUniformLocation(prog,"u_drawParams");
-    s.postProcessProgram.valid=true;
-}
+    const auto* descriptor=info.descriptor;
+    if(!descriptor || !descriptor->authoredRecord || descriptor->authoredRecordSize<164)return false;
+    const auto* wire=descriptor->authoredRecord;
+    const auto levels=static_cast<std::uint32_t>(wire[0x6e])+1u;
+    if(levels>7 || wire[0x6f]>1 || wire[0x70]>5 || wire[0x71]>3)return false;
+    const auto baseBytes=static_cast<std::size_t>(ReadWireU32(wire+0x44));
+    if(!baseBytes)return false;
 
-// ---------------------------------------------------------------------------
-// Texture upload
-// ---------------------------------------------------------------------------
-
-static GlTexture UploadTexture(GLProcs& gl,const TextureInfo& info)
-{
-    GlTexture result{};
-    gl.GenTextures(1,&result.id);
-    gl.BindTexture(0x0DE1,result.id); // GL_TEXTURE_2D
-
-    // Decode to RGBA using the shared decoder.
-    std::uint32_t width=0,height=0;
-    auto rgba=DecodeTextureMipRgba(info,0,0,info.pixels.size,width,height,true);
-    if(rgba.empty()) {
-        // Fallback: 1x1 white texture.
-        std::uint8_t white[4]={255,255,255,255};
-        gl.TexImage2D(0x0DE1,0,0x1908,1,1,0,0x1908,0x1401,white); // GL_RGBA, GL_UNSIGNED_BYTE
-        result.width=1;result.height=1;
-    } else {
-        gl.PixelStorei(0x0D01,1); // GL_UNPACK_ALIGNMENT = 1
-        gl.TexImage2D(0x0DE1,0,0x1908,static_cast<int>(width),static_cast<int>(height),0,
-            0x1908,0x1401,rgba.data()); // GL_RGBA, GL_UNSIGNED_BYTE
-        result.width=width;result.height=height;
-    }
-
-    gl.TexParameteri(0x0DE1,0x2801,0x2600); // GL_TEXTURE_MIN_FILTER, GL_NEAREST
-    gl.TexParameteri(0x0DE1,0x2800,0x2600); // GL_TEXTURE_MAG_FILTER, GL_NEAREST
-    gl.TexParameteri(0x0DE1,0x2802,0x2901); // GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE
-    gl.TexParameteri(0x0DE1,0x2803,0x2901); // GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE
-
-    result.uploaded=true;
-    return result;
-}
-
-static void BindTexture(GLProcs& gl,EcstasyOpenGLDevice::Storage& s,const TextureInfo* info)
-{
-    if(!info) {
-        gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-        gl.BindTexture(0x0DE1,0);
-        return;
-    }
-    auto it=s.textures.find(info);
-    if(it==s.textures.end()) {
-        it=s.textures.emplace(info,UploadTexture(gl,*info)).first;
-    }
-    gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-    gl.BindTexture(0x0DE1,it->second.id);
-}
-
-// ---------------------------------------------------------------------------
-// Render target (framebuffer) management
-// ---------------------------------------------------------------------------
-
-static GlRenderTarget& GetOrCreateRenderTarget(GLProcs& gl,EcstasyOpenGLDevice::Storage& s,int targetId,std::uint32_t width,std::uint32_t height)
-{
-    auto it=s.renderTargets.find(targetId);
-    if(it!=s.renderTargets.end()) {
-        auto& rt=it->second;
-        if(rt.width==width && rt.height==height)return rt;
-        // Size changed: rebuild.
-        if(rt.fbo)gl.DeleteFramebuffers(1,&rt.fbo);
-        if(rt.colorTexture)gl.DeleteTextures(1,&rt.colorTexture);
-        if(rt.depthTexture)gl.DeleteTextures(1,&rt.depthTexture);
-        rt=GlRenderTarget{};
-    }
-    auto& rt=s.renderTargets[targetId];
-    rt.width=width;rt.height=height;
-
-    // Color texture.
-    gl.GenTextures(1,&rt.colorTexture);
-    gl.BindTexture(0x0DE1,rt.colorTexture);
-    gl.TexImage2D(0x0DE1,0,0x1908,static_cast<int>(width),static_cast<int>(height),0,
-        0x1908,0x1401,nullptr); // GL_RGBA, GL_UNSIGNED_BYTE
-    gl.TexParameteri(0x0DE1,0x2801,0x2600); // GL_NEAREST
-    gl.TexParameteri(0x0DE1,0x2800,0x2600);
-    gl.TexParameteri(0x0DE1,0x2802,0x2901); // GL_CLAMP_TO_EDGE
-    gl.TexParameteri(0x0DE1,0x2803,0x2901);
-
-    // Depth texture.
-    gl.GenTextures(1,&rt.depthTexture);
-    gl.BindTexture(0x0DE1,rt.depthTexture);
-    gl.TexImage2D(0x0DE1,0,0x1902,static_cast<int>(width),static_cast<int>(height),0,
-        0x1902,0x1401,nullptr); // GL_DEPTH_COMPONENT, GL_UNSIGNED_BYTE
-    gl.TexParameteri(0x0DE1,0x2801,0x2600);
-    gl.TexParameteri(0x0DE1,0x2800,0x2600);
-
-    // Framebuffer.
-    gl.GenFramebuffers(1,&rt.fbo);
-    gl.BindFramebuffer(0x8D40,rt.fbo); // GL_FRAMEBUFFER
-    gl.FramebufferTexture2D(0x8D40,0x8D00,0x0DE1,rt.colorTexture,0); // GL_COLOR_ATTACHMENT0
-    gl.FramebufferTexture2D(0x8D40,0x8D00,0x0DE1,rt.depthTexture,0); // GL_DEPTH_ATTACHMENT (reuse enum)
-    auto status=gl.CheckFramebufferStatus(0x8D40); // GL_FRAMEBUFFER
-    rt.complete=(status==0x8CD5); // GL_FRAMEBUFFER_COMPLETE
-    gl.BindFramebuffer(0x8D40,0); // Unbind
-    gl.BindTexture(0x0DE1,0);
-
-    return rt;
-}
-
-static void BindRenderTarget(GLProcs& gl,EcstasyOpenGLDevice::Storage& s,const EcstasyRenderTarget* target)
-{
-    if(!target || target->id==0) {
-        if(s.msaaFbo) {
-            gl.BindFramebuffer(0x8D40,s.msaaFbo); // MSAA framebuffer
-        } else {
-            gl.BindFramebuffer(0x8D40,0); // Default framebuffer
+    std::vector<std::vector<std::uint8_t>> mips;
+    std::vector<std::pair<std::uint32_t,std::uint32_t>> extents;
+    try {
+        std::size_t offset=0;
+        for(std::uint32_t level=0;level<levels;++level) {
+            const auto bytes=baseBytes>>(2u*level);
+            std::uint32_t width{},height{};
+            mips.push_back(DecodeTextureMipRgba(info,level,offset,bytes,width,height,repeatedPadding));
+            extents.emplace_back(width,height);
+            offset+=bytes;
         }
-        gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
-        return;
+    } catch(const std::exception& error) {
+        std::fprintf(stderr,"[OpenGL] texture decode failed: %s\n",error.what());
+        return false;
     }
-    auto& rt=GetOrCreateRenderTarget(gl,s,target->id,
-        static_cast<std::uint32_t>(target->width),
-        static_cast<std::uint32_t>(target->height));
-    gl.BindFramebuffer(0x8D40,rt.fbo);
-    gl.Viewport(0,0,static_cast<int>(rt.width),static_cast<int>(rt.height));
+
+    DestroyTexture(s,out);
+    gl.GenTextures(1,&out.id);
+    gl.ActiveTexture(GL_TEXTURE0);
+    gl.BindTexture(GL_TEXTURE_2D,out.id);
+    gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
+    for(std::uint32_t level=0;level<levels;++level) {
+        gl.TexImage2D(GL_TEXTURE_2D,static_cast<int>(level),GL_RGBA8,static_cast<int>(extents[level].first),
+            static_cast<int>(extents[level].second),0,GL_RGBA,GL_UNSIGNED_BYTE,mips[level].data());
+    }
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,static_cast<int>(levels-1));
+
+    const bool repeatS=(wire[0x4c]&1u)!=0,repeatT=(wire[0x4c]&2u)!=0;
+    const auto minification=wire[0x70];
+    bool linear=minification==1 || minification>=4;
+    int mipmap=minification==3 || minification==5 ? 1:0;
+    float anisotropy=1.0f;
+    if(s.textureFilter!=EcstasyTextureFilter::Authored) {
+        linear=true;
+        mipmap=s.textureFilter==EcstasyTextureFilter::Bilinear ? 0:1;
+        if(s.textureFilter==EcstasyTextureFilter::Anisotropic)
+            anisotropy=std::min(static_cast<float>(s.anisotropy),s.maxAnisotropy);
+    }
+    const auto maxLod=static_cast<float>(levels-1);
+    out.samplers[0]=MakeSampler(s,linear,mipmap,repeatS,repeatT,maxLod,anisotropy);
+    out.samplers[1]=MakeSampler(s,wire[0x6f]!=0,-1,repeatS,repeatT,0.0f,1.0f);
+    out.samplers[2]=MakeSampler(s,true,-1,repeatS,repeatT,0.0f,1.0f);
+    out.signature=TextureSignature(info);
+    out.valid=true;
+    return true;
 }
 
-static void DestroyRenderTargets(GLProcs& gl,EcstasyOpenGLDevice::Storage& s)
+GlTexture& ResolveTexture(Storage& s,const TextureInfo& info,bool repeatedPadding)
 {
-    for(auto& [id,rt]:s.renderTargets) { (void)id;
-        if(rt.fbo)gl.DeleteFramebuffers(1,&rt.fbo);
-        if(rt.colorTexture)gl.DeleteTextures(1,&rt.colorTexture);
-        if(rt.depthTexture)gl.DeleteTextures(1,&rt.depthTexture);
+    auto& entry=s.textures[GlTextureKey{&info,repeatedPadding}];
+    entry.lastUsedFrame=s.frameNumber;
+    if(entry.validatedFrame==s.frameNumber)return entry;
+    entry.validatedFrame=s.frameNumber;
+    const auto signature=TextureSignature(info);
+    if(entry.signature==signature && (entry.valid || entry.failed))return entry;
+    if(!UploadTexture(s,info,repeatedPadding,entry)) {
+        // Keep sampling something sane instead of dropping the draw; do not
+        // retry until the source bytes change.
+        DestroyTexture(s,entry);
+        entry.id=s.white.id;
+        for(auto& sampler:entry.samplers)sampler=s.linearSampler;
+        entry.signature=signature;entry.failed=true;
+        entry.validatedFrame=s.frameNumber;entry.lastUsedFrame=s.frameNumber;
     }
-    s.renderTargets.clear();
+    return entry;
 }
 
-static void DestroyMsaaFramebuffer(GLProcs& gl,EcstasyOpenGLDevice::Storage& s)
+void SweepTextures(Storage& s)
 {
-    if(s.msaaFbo)gl.DeleteFramebuffers(1,&s.msaaFbo);
-    if(s.msaaColorRb)gl.DeleteRenderbuffers(1,&s.msaaColorRb);
-    if(s.msaaDepthRb)gl.DeleteRenderbuffers(1,&s.msaaDepthRb);
-    s.msaaFbo=0;s.msaaColorRb=0;s.msaaDepthRb=0;
-}
-
-static void EnsureMsaaFramebuffer(GLProcs& gl,EcstasyOpenGLDevice::Storage& s,
-    std::uint32_t width,std::uint32_t height)
-{
-    if(s.msaaSamples<=0)return;
-    if(s.msaaFbo && s.msaaColorRb && s.msaaDepthRb)return;
-    // Recreate if size changed (simple approach: destroy and recreate).
-    DestroyMsaaFramebuffer(gl,s);
-    gl.GenRenderbuffers(1,&s.msaaColorRb);
-    gl.BindRenderbuffer(0x8D41,s.msaaColorRb); // GL_RENDERBUFFER
-    gl.RenderbufferStorageMultisample(0x8D41,s.msaaSamples,0x8058,
-        static_cast<int>(width),static_cast<int>(height)); // GL_RGBA8
-    gl.GenRenderbuffers(1,&s.msaaDepthRb);
-    gl.BindRenderbuffer(0x8D41,s.msaaDepthRb);
-    gl.RenderbufferStorageMultisample(0x8D41,s.msaaSamples,0x81A7,
-        static_cast<int>(width),static_cast<int>(height)); // GL_DEPTH_COMPONENT24
-    gl.GenFramebuffers(1,&s.msaaFbo);
-    gl.BindFramebuffer(0x8D40,s.msaaFbo); // GL_FRAMEBUFFER
-    gl.FramebufferRenderbuffer(0x8D40,0x8D00,0x8D41,s.msaaColorRb); // GL_COLOR_ATTACHMENT0
-    gl.FramebufferRenderbuffer(0x8D40,0x8D00,0x8D41,s.msaaDepthRb); // GL_DEPTH_ATTACHMENT
-    auto status=gl.CheckFramebufferStatus(0x8D40);
-    if(status!=0x8CD5) { // GL_FRAMEBUFFER_COMPLETE
-        DestroyMsaaFramebuffer(gl,s);
+    for(auto it=s.textures.begin();it!=s.textures.end();) {
+        if(s.frameNumber-it->second.lastUsedFrame>900) {
+            if(it->second.valid)DestroyTexture(s,it->second);
+            it=s.textures.erase(it);
+        } else ++it;
     }
-    gl.BindFramebuffer(0x8D40,0);
-    gl.BindRenderbuffer(0x8D41,0);
 }
 
 // ---------------------------------------------------------------------------
-// Vertex buffer helpers
+// Render targets
 // ---------------------------------------------------------------------------
 
-struct ScreenVertex {
-    float px,py,pz,pw;
-    float tu,tv,tq;
-    float cr,cg,cb,ca;
-};
-
-static void EnsureVertexBuffer(EcstasyOpenGLDevice::Storage& s,std::size_t needed)
+void DestroyColorTarget(GLProcs& gl,GlColorTarget& target)
 {
-    if(s.vboCapacity>=needed)return;
-    if(s.vbo)s.gl.DeleteBuffers(1,&s.vbo);
-    if(s.vao)s.gl.DeleteVertexArrays(1,&s.vao);
-    s.vboCapacity=std::max<std::size_t>(needed*2,1024);
+    if(target.fbo)gl.DeleteFramebuffers(1,&target.fbo);
+    if(target.colorTexture)gl.DeleteTextures(1,&target.colorTexture);
+    if(target.depthRenderbuffer)gl.DeleteRenderbuffers(1,&target.depthRenderbuffer);
+    target=GlColorTarget{};
+}
+
+void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std::uint32_t height,bool withDepth)
+{
+    GLProcs& gl=s.gl;
+    DestroyColorTarget(gl,target);
+    target.width=width;target.height=height;
+    gl.GenTextures(1,&target.colorTexture);
+    gl.BindTexture(GL_TEXTURE_2D,target.colorTexture);
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,static_cast<int>(width),static_cast<int>(height),0,
+        GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    gl.GenFramebuffers(1,&target.fbo);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,target.fbo);
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target.colorTexture,0);
+    if(withDepth) {
+        gl.GenRenderbuffers(1,&target.depthRenderbuffer);
+        gl.BindRenderbuffer(GL_RENDERBUFFER,target.depthRenderbuffer);
+        gl.RenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT32F,static_cast<int>(width),static_cast<int>(height));
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,target.depthRenderbuffer);
+    }
+    target.complete=gl.CheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    if(!target.complete)std::fprintf(stderr,"[OpenGL] incomplete %ux%u framebuffer\n",width,height);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+    gl.BindRenderbuffer(GL_RENDERBUFFER,0);
+    gl.BindTexture(GL_TEXTURE_2D,0);
+}
+
+GlColorTarget& OffscreenTarget(Storage& s,int id,std::uint32_t width,std::uint32_t height)
+{
+    auto& target=s.targets[id];
+    if(!target.fbo || target.width!=width || target.height!=height)CreateColorTarget(s,target,width,height,true);
+    return target;
+}
+
+void DestroyScene(Storage& s)
+{
+    GLProcs& gl=s.gl;
+    auto& scene=s.scene;
+    if(scene.fbo)gl.DeleteFramebuffers(1,&scene.fbo);
+    if(scene.colorRenderbuffer)gl.DeleteRenderbuffers(1,&scene.colorRenderbuffer);
+    if(scene.depthRenderbuffer)gl.DeleteRenderbuffers(1,&scene.depthRenderbuffer);
+    DestroyColorTarget(gl,scene.resolved);
+    DestroyColorTarget(gl,scene.previous);
+    scene=GlScene{};
+}
+
+int MsaaSamples(const Storage& s,int maximum)
+{
+    int requested=0;
+    switch(s.antialiasing) {
+        case EcstasyAntialiasing::Msaa2:requested=2;break;
+        case EcstasyAntialiasing::Msaa4:requested=4;break;
+        case EcstasyAntialiasing::Msaa8:requested=8;break;
+        default:break;
+    }
+    return std::min(requested,maximum);
+}
+
+// The scene is the Vulkan-oriented image every target-0 draw lands in. With
+// MSAA it renders into multisampled renderbuffers and resolves into
+// scene.resolved; otherwise it renders straight into scene.resolved.
+void EnsureScene(Storage& s)
+{
+    auto& scene=s.scene;
+    if(scene.fbo && scene.width==s.width && scene.height==s.height)return;
+    GLProcs& gl=s.gl;
+    DestroyScene(s);
+    scene.width=s.width;scene.height=s.height;
+    CreateColorTarget(s,scene.resolved,s.width,s.height,true);
+    scene.complete=scene.resolved.complete;
+    scene.fbo=scene.resolved.fbo;
+    int maximum=0;gl.GetIntegerv(GL_MAX_SAMPLES,&maximum);
+    scene.samples=MsaaSamples(s,maximum);
+    if(scene.samples>1) {
+        gl.GenRenderbuffers(1,&scene.colorRenderbuffer);
+        gl.BindRenderbuffer(GL_RENDERBUFFER,scene.colorRenderbuffer);
+        gl.RenderbufferStorageMultisample(GL_RENDERBUFFER,scene.samples,GL_RGBA8,
+            static_cast<int>(s.width),static_cast<int>(s.height));
+        gl.GenRenderbuffers(1,&scene.depthRenderbuffer);
+        gl.BindRenderbuffer(GL_RENDERBUFFER,scene.depthRenderbuffer);
+        gl.RenderbufferStorageMultisample(GL_RENDERBUFFER,scene.samples,GL_DEPTH_COMPONENT32F,
+            static_cast<int>(s.width),static_cast<int>(s.height));
+        unsigned int fbo{};
+        gl.GenFramebuffers(1,&fbo);
+        gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,scene.colorRenderbuffer);
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,scene.depthRenderbuffer);
+        if(gl.CheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE) {
+            scene.fbo=fbo;
+        } else {
+            std::fprintf(stderr,"[OpenGL] multisampled framebuffer is incomplete; MSAA disabled\n");
+            gl.DeleteFramebuffers(1,&fbo);
+            gl.DeleteRenderbuffers(1,&scene.colorRenderbuffer);
+            gl.DeleteRenderbuffers(1,&scene.depthRenderbuffer);
+            scene.colorRenderbuffer=scene.depthRenderbuffer=0;scene.samples=0;
+        }
+        gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+        gl.BindRenderbuffer(GL_RENDERBUFFER,0);
+    } else scene.samples=0;
+}
+
+// ---------------------------------------------------------------------------
+// Draw state
+// ---------------------------------------------------------------------------
+
+// Exact reduction of the GS ALPHA equation (A-B)*C+D, mirroring the Vulkan
+// pipeline builder. Lanes: 0=source colour, 1=destination colour, 2=zero.
+// Equations that need destination feedback fall back to plain blending.
+GlBlendState DecodeBlend(std::uint32_t packed)
+{
+    const int a=static_cast<int>(packed&255u),b=static_cast<int>((packed>>8)&255u),
+        c=static_cast<int>((packed>>16)&255u),d=static_cast<int>(packed>>24);
+    GlBlendState fallback{true,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_FUNC_ADD};
+    if(a>2 || b>2 || c>2 || d>2)return fallback;
+    const unsigned int factor=c==0 ? GL_SRC_ALPHA:c==1 ? GL_DST_ALPHA:GL_CONSTANT_ALPHA;
+    const unsigned int inverse=c==0 ? GL_ONE_MINUS_SRC_ALPHA:c==1 ? GL_ONE_MINUS_DST_ALPHA:GL_ONE_MINUS_CONSTANT_ALPHA;
+    bool unsupported=false;
+    auto coefficient=[&](int lane,bool& negative) -> unsigned int {
+        const int variable=(a==lane ? 1:0)-(b==lane ? 1:0),constant=d==lane ? 1:0;
+        negative=variable<0 && constant==0;
+        if(!variable)return constant ? GL_ONE:GL_ZERO;
+        if(variable==1 && !constant)return factor;
+        if(variable==-1)return constant ? inverse:factor;
+        unsupported=true;return GL_ONE;
+    };
+    bool sourceNegative{},destinationNegative{};
+    GlBlendState state;
+    state.source=coefficient(0,sourceNegative);
+    state.destination=coefficient(1,destinationNegative);
+    if(unsupported || (sourceNegative && destinationNegative))return fallback;
+    state.equation=sourceNegative ? GL_FUNC_REVERSE_SUBTRACT:destinationNegative ? GL_FUNC_SUBTRACT:GL_FUNC_ADD;
+    state.enable=!(state.source==GL_ONE && state.destination==GL_ZERO && state.equation==GL_FUNC_ADD);
+    return state;
+}
+
+void EnsureBuffers(Storage& s)
+{
+    if(s.vao)return;
     GLProcs& gl=s.gl;
     gl.GenVertexArrays(1,&s.vao);
     gl.GenBuffers(1,&s.vbo);
+    gl.GenBuffers(1,&s.ibo);
     gl.BindVertexArray(s.vao);
-    gl.BindBuffer(0x8892,s.vbo); // GL_ARRAY_BUFFER
-    gl.BufferData(0x8892,s.vboCapacity*sizeof(ScreenVertex),nullptr,0x88E4); // GL_DYNAMIC_DRAW
-    // position
+    gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
+    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER,s.ibo); // part of the VAO state
+    const int stride=static_cast<int>(sizeof(EcstasyNativeVertex));
     gl.EnableVertexAttribArray(0);
-    gl.VertexAttribPointer(0,4,0x1401,false,sizeof(ScreenVertex),nullptr);
-    // uvq
+    gl.VertexAttribPointer(0,4,GL_FLOAT,0,stride,reinterpret_cast<const void*>(offsetof(EcstasyNativeVertex,position)));
     gl.EnableVertexAttribArray(1);
-    gl.VertexAttribPointer(1,3,0x1401,false,sizeof(ScreenVertex),
-        reinterpret_cast<const void*>(offsetof(ScreenVertex,tu)));
-    // color
+    gl.VertexAttribPointer(1,3,GL_FLOAT,0,stride,reinterpret_cast<const void*>(offsetof(EcstasyNativeVertex,uvq)));
     gl.EnableVertexAttribArray(2);
-    gl.VertexAttribPointer(2,4,0x1401,false,sizeof(ScreenVertex),
-        reinterpret_cast<const void*>(offsetof(ScreenVertex,cr)));
-    gl.BindVertexArray(0);
+    gl.VertexAttribPointer(2,4,GL_FLOAT,0,stride,reinterpret_cast<const void*>(offsetof(EcstasyNativeVertex,color)));
 }
 
-static void EnsureIndexBuffer(EcstasyOpenGLDevice::Storage& s,std::size_t needed)
+void BindSceneOrTarget(Storage& s,const EcstasyDrawCommand& draw,
+    unsigned int& fbo,std::uint32_t& width,std::uint32_t& height)
 {
-    if(s.iboCapacity>=needed)return;
-    GLProcs& gl=s.gl;
-    if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
-    s.iboCapacity=std::max<std::size_t>(needed*2,1024);
-    gl.GenBuffers(1,&s.ibo);
-    gl.BindBuffer(0x8893,s.ibo); // GL_ELEMENT_ARRAY_BUFFER
-    gl.BufferData(0x8893,s.iboCapacity*sizeof(std::uint32_t),nullptr,0x88E4); // GL_DYNAMIC_DRAW
+    if(draw.target->id>=7) {
+        auto& target=OffscreenTarget(s,draw.target->id,static_cast<std::uint32_t>(draw.target->width),
+            static_cast<std::uint32_t>(draw.target->height));
+        fbo=target.complete ? target.fbo:0;width=target.width;height=target.height;
+    } else {
+        fbo=s.scene.complete ? s.scene.fbo:0;width=s.width;height=s.height;
+    }
 }
+
+void ClearTarget(Storage& s,unsigned int fbo)
+{
+    GLProcs& gl=s.gl;
+    gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.ColorMask(1,1,1,1);
+    gl.DepthMask(1);
+    gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
+    gl.ClearDepth(1.0);
+    gl.Clear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+}
+
+// Binds the image the draw samples (texture, previous-frame copy or an
+// offscreen target) on units 0..2 with the matching samplers.
+bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& textured)
+{
+    GLProcs& gl=s.gl;
+    unsigned int texture=s.white.id;
+    unsigned int samplers[3]={s.linearSampler,s.linearSampler,s.linearSampler};
+    textured=false;
+    if(draw.sampledTarget) {
+        const int id=draw.sampledTarget->id>=7 ? draw.sampledTarget->id:0;
+        if(id>=7) {
+            const auto found=s.targets.find(id);
+            if(found==s.targets.end() || !found->second.complete)return false;
+            texture=found->second.colorTexture;
+        } else {
+            if(!s.scene.previous.colorTexture)return false;
+            texture=s.scene.previous.colorTexture;
+            s.previousNeeded=true;
+        }
+        textured=true;
+    } else if(draw.texture) {
+        auto& resolved=ResolveTexture(s,*draw.texture,!clamp);
+        texture=resolved.id;
+        for(int i=0;i<3;++i)samplers[i]=resolved.samplers[i];
+        textured=resolved.valid;
+    }
+    for(unsigned int unit=0;unit<3;++unit) {
+        gl.ActiveTexture(GL_TEXTURE0+unit);
+        gl.BindTexture(GL_TEXTURE_2D,texture);
+        gl.BindSampler(unit,samplers[unit]);
+    }
+    return true;
+}
+
+bool IsPostProcessKind(EcstasyDrawKind kind)
+{
+    return kind==EcstasyDrawKind::FogPass || kind==EcstasyDrawKind::FocusMaskPass ||
+        kind==EcstasyDrawKind::DepthOfFieldPass || kind==EcstasyDrawKind::BlackAndWhitePass ||
+        kind==EcstasyDrawKind::DestinationFilterPass;
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
-// EcstasyOpenGLDevice implementation
+// EcstasyOpenGLDevice
 // ---------------------------------------------------------------------------
 
 EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     :storage_(std::make_unique<Storage>())
 {
-    storage_->width=0;
-    storage_->height=0;
-    storage_->vsync=options.vsync;
-    storage_->textureFilter=options.textureFilter;
-    storage_->antialiasing=options.antialiasing;
-    // MSAA sample count: Off/Fxaa/SMAA -> 0, Msaa2 -> 2, Msaa4 -> 4, Msaa8 -> 8.
-    switch(options.antialiasing) {
-        case EcstasyAntialiasing::Msaa2:storage_->msaaSamples=2;break;
-        case EcstasyAntialiasing::Msaa4:storage_->msaaSamples=4;break;
-        case EcstasyAntialiasing::Msaa8:storage_->msaaSamples=8;break;
-        default:storage_->msaaSamples=0;
-    }
-    storage_->sharpScaling=options.sharpScaling;
-    storage_->anisotropy=options.anisotropy;
-    storage_->nativeWindow=options.nativeWindow;
-    storage_->context=options.context;
-    storage_->makeCurrent=options.makeCurrent;
-    storage_->swapBuffers=options.swapBuffers;
-    storage_->setSwapInterval=options.setSwapInterval;
-    storage_->getProcAddress=options.getProcAddress;
-    storage_->destroyContext=options.destroyContext;
+    auto& s=*storage_;
+    s.vsync=options.vsync;
+    s.textureFilter=options.textureFilter;
+    s.antialiasing=options.antialiasing;
+    s.sharpScaling=options.sharpScaling;
+    s.anisotropy=options.anisotropy;
+    s.nativeWindow=options.nativeWindow;
+    s.context=options.context;
+    s.makeCurrent=options.makeCurrent;
+    s.swapBuffers=options.swapBuffers;
+    s.setSwapInterval=options.setSwapInterval;
+    s.getProcAddress=options.getProcAddress;
+    s.destroyContext=options.destroyContext;
 
-    if(storage_->makeCurrent)
-        storage_->makeCurrent(storage_->nativeWindow,storage_->context);
-
-    if(!storage_->gl.load(storage_->getProcAddress))
+    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
+    if(!s.gl.load(s.getProcAddress))
         throw std::runtime_error("OpenGL backend: failed to load core GL functions");
+    GLProcs& gl=s.gl;
 
-    const auto* vendor=storage_->gl.GetString(0x1F00); // GL_VENDOR
-    const auto* renderer=storage_->gl.GetString(0x1F01); // GL_RENDERER
-    const auto* version=storage_->gl.GetString(0x1F02); // GL_VERSION
+    const auto text=[&](unsigned int name) {
+        const auto* value=gl.GetString(name);
+        return value ? reinterpret_cast<const char*>(value):"?";
+    };
     std::fprintf(stderr,"[OpenGL] vendor=%s renderer=%s version=%s\n",
-        vendor?reinterpret_cast<const char*>(vendor):"?",
-        renderer?reinterpret_cast<const char*>(renderer):"?",
-        version?reinterpret_cast<const char*>(version):"?");
+        text(GL_VENDOR),text(GL_RENDERER),text(GL_VERSION));
 
-    if(storage_->gl.DebugMessageCallback && storage_->gl.DebugMessageControl) {
-        // KHR_debug extension callbacks are available but glEnable(GL_DEBUG_OUTPUT)
-        // and friends are not part of GL 3.3 core; skip them to avoid GL_INVALID_ENUM.
-        storage_->gl.DebugMessageCallback(GlDebugMessageCallback,nullptr);
+    const char* debug=std::getenv("HP2_GL_DEBUG");
+    s.debug=debug && *debug && *debug!='0';
+    if(s.debug && gl.DebugMessageCallback) {
+        gl.Enable(kDebugOutput);
+        gl.Enable(kDebugOutputSynchronous);
+        gl.DebugMessageCallback(GlDebugMessage,nullptr);
     }
 
-    storage_->ready=true;
-
-    // Create a default 1x1 white texture for draws without a texture.
-    if(storage_->gl.GenTextures && storage_->gl.BindTexture &&
-       storage_->gl.TexImage2D && storage_->gl.TexParameteri) {
-        storage_->gl.GenTextures(1,&storage_->whiteTexture.id);
-        storage_->gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
-        std::uint8_t white[4]={255,255,255,255};
-        storage_->gl.TexImage2D(0x0DE1,0,0x1908,1,1,0,0x1908,0x1401,white);
-        storage_->gl.TexParameteri(0x0DE1,0x2801,0x2600); // GL_NEAREST
-        storage_->gl.TexParameteri(0x0DE1,0x2800,0x2600);
-        storage_->gl.TexParameteri(0x0DE1,0x2802,0x2901); // GL_CLAMP_TO_EDGE
-        storage_->gl.TexParameteri(0x0DE1,0x2803,0x2901);
-        storage_->whiteTexture.width=1;
-        storage_->whiteTexture.height=1;
-        storage_->whiteTexture.uploaded=true;
+    // Anisotropic filtering is an extension (core only from 4.6).
+    if(gl.GetStringi) {
+        int count=0;gl.GetIntegerv(GL_NUM_EXTENSIONS,&count);
+        for(int i=0;i<count;++i) {
+            const auto* name=gl.GetStringi(GL_EXTENSIONS,static_cast<unsigned int>(i));
+            if(name && std::strcmp(reinterpret_cast<const char*>(name),"GL_EXT_texture_filter_anisotropic")==0) {
+                float maximum=1.0f;
+                // GetFloatv is not in our table; the integer query is exact for small values.
+                int integer=1;gl.GetIntegerv(kMaxTextureMaxAnisotropy,&integer);
+                maximum=static_cast<float>(std::max(integer,1));
+                s.maxAnisotropy=maximum;
+                break;
+            }
+        }
+        gl.GetError();
     }
+
+    // Sampler for render-target sampling and the 1x1 white fallback texture.
+    s.linearSampler=MakeSampler(s,true,-1,false,false,0.0f,1.0f);
+    s.white.id=0;
+    gl.GenTextures(1,&s.white.id);
+    gl.BindTexture(GL_TEXTURE_2D,s.white.id);
+    const std::uint8_t white[4]={255,255,255,255};
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+
+    EnsureProgram(s);
+    EnsureBuffers(s);
+    CheckError(s,"initialisation");
+    s.ready=true;
 }
 
 EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
 {
-    if(storage_ && storage_->ready && storage_->makeCurrent && storage_->context) {
-        storage_->makeCurrent(storage_->nativeWindow,storage_->context);
-        DestroyRenderTargets(storage_->gl,*storage_);
-        DestroyMsaaFramebuffer(storage_->gl,*storage_);
-        std::vector<unsigned int> ids;
-        ids.reserve(storage_->textures.size()+1);
-        ids.push_back(storage_->whiteTexture.id);
-        for(auto& [info,tex]:storage_->textures) { (void)info; ids.push_back(tex.id); }
-        if(!ids.empty())storage_->gl.DeleteTextures(static_cast<int>(ids.size()),ids.data());
-        if(storage_->screenProgram.id)storage_->gl.DeleteProgram(storage_->screenProgram.id);
-        if(storage_->postProcessProgram.id)storage_->gl.DeleteProgram(storage_->postProcessProgram.id);
-        if(storage_->vbo)storage_->gl.DeleteBuffers(1,&storage_->vbo);
-        if(storage_->ibo)storage_->gl.DeleteBuffers(1,&storage_->ibo);
-        if(storage_->vao)storage_->gl.DeleteVertexArrays(1,&storage_->vao);
-    }
+    if(!storage_ || !storage_->ready)return;
+    auto& s=*storage_;
+    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
+    GLProcs& gl=s.gl;
+    for(auto& entry:s.textures)
+        if(entry.second.valid)DestroyTexture(s,entry.second);
+    s.textures.clear();
+    for(auto& entry:s.targets)DestroyColorTarget(gl,entry.second);
+    s.targets.clear();
+    DestroyScene(s);
+    if(s.white.id)gl.DeleteTextures(1,&s.white.id);
+    if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
+    if(s.program.id)gl.DeleteProgram(s.program.id);
+    if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
+    if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
+    if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
 }
 
 void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
 {
-    if(!storage_->ready)
-        throw std::runtime_error("OpenGL backend: device not initialised (Render not implemented)");
-    (void)frame;
-
-    if(storage_->makeCurrent)
-        storage_->makeCurrent(storage_->nativeWindow,storage_->context);
-
-    EnsureScreenProgram(*storage_);
-
-    // Clear the default framebuffer at the start of the frame so drawn
-    // content is not overwritten at present time.
-    GLProcs& gl=storage_->gl;
-    if(storage_->msaaFbo) {
-        gl.BindFramebuffer(0x8D40,storage_->msaaFbo); // GL_FRAMEBUFFER
-    } else {
-        gl.BindFramebuffer(0x8D40,0); // Default framebuffer
+    auto& s=*storage_;
+    if(!s.ready)throw std::runtime_error("OpenGL backend: device not initialised");
+    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
+    GLProcs& gl=s.gl;
+    if(!s.width || !s.height) {
+        int viewport[4]{};gl.GetIntegerv(GL_VIEWPORT,viewport);
+        s.width=static_cast<std::uint32_t>(std::max(viewport[2],1));
+        s.height=static_cast<std::uint32_t>(std::max(viewport[3],1));
     }
-    gl.Viewport(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height));
-    gl.ClearColor(0.392f,0.584f,0.929f,1.0f);
-    gl.Clear(0x4000 | 0x100); // GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT
-    gl.BindFramebuffer(0x8D40,0); // Back to default for draws
+    ++s.frameNumber;
+    s.statistics=EcstasyFrameStatistics{};
+    EnsureScene(s);
+    if(s.previousNeeded && !s.scene.previous.fbo)
+        CreateColorTarget(s,s.scene.previous,s.width,s.height,false);
 
-    // Default framebuffer viewport (screen polygons are drawn before any
-    // FBO bind, so we must set it explicitly here).
-    if(gl.Viewport)
-        gl.Viewport(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height));
+    EnsureProgram(s);
+    EnsureBuffers(s);
+    gl.UseProgram(s.program.id);
+    gl.BindVertexArray(s.vao);
+    gl.Enable(GL_DEPTH_TEST);
+    gl.DepthFunc(GL_LEQUAL);
 
-    // Steps 1/1b/1c: preprocess every draw on the CPU with the shared native
-    // transform (identical to Vulkan) and render the clip-space triangles.
-    const auto& commands=frame.Commands();
-    for(const auto& draw:commands) {
-        EcstasyNativeDraw prep=EcstasyPrepareNativeDraw(frame,draw,
-            storage_->width,storage_->height,storage_->logicalWidth,storage_->logicalHeight);
+    // Offscreen targets are cleared the first time a frame draws into them,
+    // exactly like the Vulkan passes that begin with a clear.
+    std::vector<int> clearedTargets;
+    if(s.scene.complete)ClearTarget(s,s.scene.fbo);
+
+    for(const auto& draw:frame.Commands()) {
+        if(IsPostProcessKind(draw.kind)) {
+            const auto index=static_cast<std::size_t>(draw.kind);
+            if(index<std::size(s.warnedUnsupported) && !s.warnedUnsupported[index]) {
+                s.warnedUnsupported[index]=true;
+                std::fprintf(stderr,"[OpenGL] post-process pass kind %zu is not implemented yet\n",index);
+            }
+            continue;
+        }
+        if(!draw.target)continue;
+
+        unsigned int fbo{};std::uint32_t targetWidth{},targetHeight{};
+        BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
+        if(!fbo || !targetWidth || !targetHeight)continue;
+
+        const auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
+            s.logicalWidth,s.logicalHeight);
         if(!prep.valid)continue;
 
-        GLProcs& gl=storage_->gl;
-        BindRenderTarget(gl,*storage_,draw.target);
-        gl.Viewport(static_cast<int>(prep.viewport[0]),static_cast<int>(prep.viewport[1]),
-            static_cast<int>(prep.viewport[2]),static_cast<int>(prep.viewport[3]));
+        if(draw.target->id>=7 &&
+           std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
+            clearedTargets.push_back(draw.target->id);
+            ClearTarget(s,fbo);
+        }
+        gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
 
-        // Scissor.
+        const bool clamp=(draw.nativeRenderEggState&EcstasyRenderEggClampTopLeft)!=0 &&
+            !draw.sampledTarget && draw.kind!=EcstasyDrawKind::ScreenFilterPolygon &&
+            draw.kind!=EcstasyDrawKind::RenderTargetStrip;
+        bool textured=false;
+        if(!BindDrawImage(s,draw,clamp,textured))continue;
+
+        // Raster state. Viewport and scissor keep the top-left origin used by
+        // the shared transform; see the file header.
+        const int vx=static_cast<int>(prep.viewport[0]),vy=static_cast<int>(prep.viewport[1]);
+        const int vw=static_cast<int>(prep.viewport[2]),vh=static_cast<int>(prep.viewport[3]);
+        if(vw<=0 || vh<=0)continue;
+        gl.Viewport(vx,vy,vw,vh);
         if(prep.scissor[2]>0 && prep.scissor[3]>0) {
-            gl.Enable(0x0C11); // GL_SCISSOR_TEST
+            gl.Enable(GL_SCISSOR_TEST);
             gl.Scissor(prep.scissor[0],prep.scissor[1],prep.scissor[2],prep.scissor[3]);
-        } else {
-            gl.Disable(0x0C11);
-        }
+        } else continue; // empty scissor rejects everything, as in Vulkan
 
-        // Upload vertices + indices.
-        EnsureVertexBuffer(*storage_,prep.vertices.size());
-        EnsureIndexBuffer(*storage_,prep.indices.size());
-        gl.BindVertexArray(storage_->vao);
-        gl.BindBuffer(0x8892,storage_->vbo); // GL_ARRAY_BUFFER
-        gl.BufferData(0x8892,prep.vertices.size()*sizeof(ScreenVertex),
-            prep.vertices.data(),0x88E4); // GL_DYNAMIC_DRAW
-        gl.BindBuffer(0x8893,storage_->ibo); // GL_ELEMENT_ARRAY_BUFFER
-        gl.BufferData(0x8893,prep.indices.size()*sizeof(std::uint32_t),
-            prep.indices.data(),0x88E4);
+        const auto blend=DecodeBlend(prep.blend);
+        if(blend.enable) {
+            gl.Enable(GL_BLEND);
+            gl.BlendEquationSeparate(blend.equation,GL_FUNC_ADD);
+            gl.BlendFuncSeparate(blend.source,blend.destination,GL_ONE,GL_ZERO);
+            gl.BlendColor(prep.blendConstant,prep.blendConstant,prep.blendConstant,prep.blendConstant);
+        } else gl.Disable(GL_BLEND);
 
-        // Blend.
-        if(prep.blend!=0) {
-            gl.Enable(0x0BE2); // GL_BLEND
-            gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
-        } else {
-            gl.Disable(0x0BE2);
-        }
+        if(prep.depth)gl.Enable(GL_DEPTH_TEST);else gl.Disable(GL_DEPTH_TEST);
+        gl.DepthMask(prep.depthWrite ? 1:0);
 
-        // Depth.
-        if(prep.depth) {
-            gl.Enable(0x0B71); // GL_DEPTH_TEST
-            gl.DepthFunc(0x0203); // GL_LESS
-        } else {
-            gl.Disable(0x0B71);
-        }
-        gl.DepthMask(prep.depthWrite);
+        const bool solid=draw.kind==EcstasyDrawKind::SolidStrip ||
+            draw.kind==EcstasyDrawKind::SolidReflectionStrip || draw.kind==EcstasyDrawKind::SolidSpecularStrip;
+        const bool untextured=solid && (draw.nativeRenderEggState&EcstasyRenderEggTexturing)==0;
+        int minification=static_cast<int>(prep.minification);
+        if(!draw.sampledTarget && draw.kind!=EcstasyDrawKind::FlailerPolygon &&
+           s.textureFilter!=EcstasyTextureFilter::Authored)minification=-2;
+        auto& p=s.program;
+        gl.Uniform1i(p.textureFunction,prep.textureFunction);
+        gl.Uniform1i(p.alphaTest,prep.alphaTest);
+        gl.Uniform1i(p.minification,minification);
+        gl.Uniform1i(p.texturing,untextured ? 0:1);
+        gl.Uniform1i(p.clampTopLeft,clamp ? 1:0);
+        gl.Uniform1f(p.lodScale,prep.lodScale);
+        gl.Uniform1f(p.lodK,prep.lodK);
+        gl.Uniform1f(p.qScale,draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
 
-        // Shader + uniforms.
-        gl.UseProgram(storage_->screenProgram.id);
-        gl.Uniform1i(storage_->screenProgram.locImageTexture,0);
-        gl.Uniform1i(storage_->screenProgram.locTextureFunction,prep.textureFunction);
-        gl.Uniform1i(storage_->screenProgram.locAlphaTest,prep.alphaTest);
-        gl.Uniform1f(storage_->screenProgram.locLodScale,prep.lodScale);
-        gl.Uniform1i(storage_->screenProgram.locMinification,
-            static_cast<int>(prep.minification));
-        gl.Uniform1f(storage_->screenProgram.locLodK,prep.lodK);
-
-        // Texture.
-        if(draw.texture) {
-            BindTexture(gl,*storage_,draw.texture);
-        } else {
-            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-            gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
-        }
-
-        gl.DrawElements(0x0004,static_cast<int>(prep.indices.size()),0x1405,
-            reinterpret_cast<const void*>(0)); // GL_TRIANGLES, GL_UNSIGNED_INT
+        gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
+        gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(prep.vertices.size()*sizeof(EcstasyNativeVertex)),
+            prep.vertices.data(),GL_STREAM_DRAW);
+        gl.BufferData(GL_ELEMENT_ARRAY_BUFFER,static_cast<long long>(prep.indices.size()*sizeof(std::uint32_t)),
+            prep.indices.data(),GL_STREAM_DRAW);
+        gl.DrawElements(GL_TRIANGLES,static_cast<int>(prep.indices.size()),GL_UNSIGNED_INT,nullptr);
+        ++s.statistics.drawBatches;
+        if(draw.kind==EcstasyDrawKind::ParticleGroup && draw.particleGroup)
+            s.statistics.particles+=draw.particleGroup->size();
     }
+    CheckError(s,"scene draws");
 
-    // Step 1d: render post-processing passes (fog, B&W, depth of field, etc.).
-    // These render a full-screen triangle sampling from a source texture.
-    for(const auto& draw:commands) {
-        if(draw.kind!=EcstasyDrawKind::BlackAndWhitePass &&
-           draw.kind!=EcstasyDrawKind::DestinationFilterPass &&
-           draw.kind!=EcstasyDrawKind::FogPass &&
-           draw.kind!=EcstasyDrawKind::FocusMaskPass &&
-           draw.kind!=EcstasyDrawKind::DepthOfFieldPass)
-            continue;
-
-        EnsurePostProcessProgram(*storage_);
-        if(!storage_->postProcessProgram.valid)continue;
-
-        // Full-screen triangle in clip space: (-1,-1) to (3,3).
-        std::vector<ScreenVertex> verts;
-        verts.reserve(3);
-        ScreenVertex v0{};v0.px=-1.0f;v0.py=-1.0f;v0.pz=0.0f;v0.pw=1.0f;
-        v0.tu=0.0f;v0.tv=0.0f;v0.tq=1.0f;
-        v0.cr=1.0f;v0.cg=1.0f;v0.cb=1.0f;v0.ca=1.0f;
-        ScreenVertex v1{};v1.px=3.0f;v1.py=-1.0f;v1.pz=0.0f;v1.pw=1.0f;
-        v1.tu=1.0f;v1.tv=0.0f;v1.tq=1.0f;
-        v1.cr=1.0f;v1.cg=1.0f;v1.cb=1.0f;v1.ca=1.0f;
-        ScreenVertex v2{};v2.px=-1.0f;v2.py=3.0f;v2.pz=0.0f;v2.pw=1.0f;
-        v2.tu=0.0f;v2.tv=1.0f;v2.tq=1.0f;
-        v2.cr=1.0f;v2.cg=1.0f;v2.cb=1.0f;v2.ca=1.0f;
-        verts.push_back(v0);verts.push_back(v1);verts.push_back(v2);
-
-        EnsureVertexBuffer(*storage_,verts.size());
-        GLProcs& gl=storage_->gl;
-        BindRenderTarget(gl,*storage_,draw.target);
-        gl.BindVertexArray(storage_->vao);
-        gl.BindBuffer(0x8892,storage_->vbo); // GL_ARRAY_BUFFER
-        gl.BufferData(0x8892,verts.size()*sizeof(ScreenVertex),verts.data(),0x88E4); // GL_DYNAMIC_DRAW
-
-        gl.Disable(0x0C11); // GL_SCISSOR_TEST
-        gl.Enable(0x0BE2); // GL_BLEND
-        gl.BlendFunc(0x0302,0x0303); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
-        gl.DepthFunc(0x0203); // GL_LESS
-        gl.DepthMask(false); // Post-processing does not write depth
-        // Provoking vertex for flat varyings.
-        // gl.ProvokingVertex(0x1C44); // GL_FIRST_VERTEX_CONVENTION
-
-        gl.UseProgram(storage_->postProcessProgram.id);
-
-        // clipMapping from the draw command.
-        float cm[4]={1.0f,1.0f,0.0f,0.0f};
-        for(int i=0;i<4 && i<16;++i)cm[i]=draw.clipToScreen[i];
-        gl.Uniform4f(storage_->postProcessProgram.locClipMapping,cm[0],cm[1],cm[2],cm[3]);
-        gl.Uniform1i(storage_->postProcessProgram.locImageTexture,0);
-
-        // Texture function selects the effect.
-        int tf=0;
-        switch(draw.kind) {
-            case EcstasyDrawKind::FogPass: tf=5; break;
-            case EcstasyDrawKind::FocusMaskPass: tf=6; break;
-            case EcstasyDrawKind::DepthOfFieldPass: tf=8; break;
-            case EcstasyDrawKind::BlackAndWhitePass: tf=9; break;
-            case EcstasyDrawKind::DestinationFilterPass: tf=10; break;
-            default: tf=0;
-        }
-        gl.Uniform1i(storage_->postProcessProgram.locTextureFunction,tf);
-
-        gl.Uniform4f(storage_->postProcessProgram.locDrawParams,
-            draw.textureQScale,0.0f,0.0f,0.0f);
-
-        // Sample from sampledTarget if set, otherwise draw.texture, otherwise white.
-        if(draw.sampledTarget && draw.sampledTarget->id>=0 &&
-           draw.sampledTarget->width>0 && draw.sampledTarget->height>0) {
-            auto& rt=GetOrCreateRenderTarget(gl,*storage_,draw.sampledTarget->id,
-                static_cast<std::uint32_t>(draw.sampledTarget->width),
-                static_cast<std::uint32_t>(draw.sampledTarget->height));
-            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-            gl.BindTexture(0x0DE1,rt.colorTexture);
-        } else if(draw.texture) {
-            BindTexture(gl,*storage_,draw.texture);
-        } else {
-            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
-            gl.BindTexture(0x0DE1,storage_->whiteTexture.id);
-        }
-
-        // Draw: full-screen triangle.
-        gl.DrawArrays(0x0004,0,3); // GL_TRIANGLES
+    // Resolve the scene, keep a copy for next frame's feedback effects, then
+    // present with the single vertical flip between Vulkan and GL window space.
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.Disable(GL_BLEND);
+    gl.DepthMask(1);
+    const int w=static_cast<int>(s.width),h=static_cast<int>(s.height);
+    if(s.scene.samples>0 && s.scene.complete) {
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.resolved.fbo);
+        gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
-
-    // Resolve MSAA to default framebuffer if MSAA is enabled.
-    if(storage_->msaaFbo) {
-        gl.BindFramebuffer(0x8CA8,storage_->msaaFbo); // GL_READ_FRAMEBUFFER
-        gl.BindFramebuffer(0x8CA9,0); // GL_DRAW_FRAMEBUFFER = default
-        gl.BlitFramebuffer(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height),
-            0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height),
-            0x4000,0x2601); // GL_COLOR_BUFFER_BIT, GL_NEAREST
+    if(s.scene.previous.fbo) {
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.resolved.fbo);
+        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.previous.fbo);
+        gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
-    gl.BindFramebuffer(0x8D40,0); // Default framebuffer for present
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.resolved.fbo);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+    gl.ColorMask(1,1,1,1);
+    gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    gl.BlitFramebuffer(0,0,w,h,0,h,w,0,GL_COLOR_BUFFER_BIT,s.sharpScaling ? GL_NEAREST:GL_LINEAR);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+    CheckError(s,"present");
 
-    if(storage_->swapBuffers)
-        storage_->swapBuffers(storage_->nativeWindow);
+    if(s.swapBuffers)s.swapBuffers(s.nativeWindow);
+    if((s.frameNumber&255u)==0)SweepTextures(s);
 
-    // Mark the frame as submitted so the host can complete and reuse it.
+    s.statistics.submittedFrame=s.frameNumber;
+    s.statistics.completedGpuFrame=s.frameNumber;
+    s.statistics.presentationTarget=true;
+    s.statistics.presentAccepted=true;
     frame.MarkSubmitted();
     frame.Complete();
 }
@@ -878,21 +999,16 @@ void EcstasyOpenGLDevice::CollectCompletedSunDepth()
 
 void EcstasyOpenGLDevice::Resize(std::uint32_t width,std::uint32_t height)
 {
+    // The scene is rebuilt lazily on the next Render.
     storage_->width=width;
     storage_->height=height;
-    if(storage_->makeCurrent)
-        storage_->makeCurrent(storage_->nativeWindow,storage_->context);
-    if(storage_->gl.Viewport)
-        storage_->gl.Viewport(0,0,static_cast<int>(width),static_cast<int>(height));
-    if(storage_->ready && storage_->gl.GenRenderbuffers)
-        EnsureMsaaFramebuffer(storage_->gl,*storage_,width,height);
 }
 
 void EcstasyOpenGLDevice::ConfigurePresentation(bool vsync)
 {
     storage_->vsync=vsync;
     if(storage_->setSwapInterval)
-        storage_->setSwapInterval(storage_->nativeWindow,vsync?1:0);
+        storage_->setSwapInterval(storage_->nativeWindow,vsync ? 1:0);
 }
 
 void EcstasyOpenGLDevice::SetSharpScaling(bool sharp) noexcept
@@ -902,16 +1018,9 @@ void EcstasyOpenGLDevice::SetSharpScaling(bool sharp) noexcept
 
 void EcstasyOpenGLDevice::SetLogicalSize(std::uint32_t width,std::uint32_t height)
 {
-    // Logical (design) size is used by the shared preprocessing to map the
-    // 640x480 UI canvas to the output. It does not change the framebuffer.
+    // Design-canvas size for the shared preprocessing; the framebuffer is unchanged.
     storage_->logicalWidth=width;
     storage_->logicalHeight=height;
-    if(storage_->makeCurrent)
-        storage_->makeCurrent(storage_->nativeWindow,storage_->context);
-    if(storage_->gl.Viewport)
-        storage_->gl.Viewport(0,0,static_cast<int>(storage_->width),static_cast<int>(storage_->height));
-    if(storage_->ready && storage_->gl.GenRenderbuffers)
-        EnsureMsaaFramebuffer(storage_->gl,*storage_,storage_->width,storage_->height);
 }
 
 std::uint32_t EcstasyOpenGLDevice::Width() const noexcept
@@ -926,15 +1035,39 @@ std::uint32_t EcstasyOpenGLDevice::Height() const noexcept
 
 const EcstasyFrameStatistics* EcstasyOpenGLDevice::LastFrameStatistics() const noexcept
 {
-    return nullptr;
+    return &storage_->statistics;
 }
 
 EcstasyColorReadback EcstasyOpenGLDevice::ReadColorTarget(std::int32_t target)
 {
-    (void)target;
-    return EcstasyColorReadback{};
+    auto& s=*storage_;
+    EcstasyColorReadback result;
+    if(!s.ready)return result;
+    if(s.makeCurrent)s.makeCurrent(s.nativeWindow,s.context);
+    GLProcs& gl=s.gl;
+    unsigned int fbo{};std::uint32_t width{},height{};
+    if(target>=7) {
+        const auto found=s.targets.find(target);
+        if(found==s.targets.end() || !found->second.complete)return result;
+        fbo=found->second.fbo;width=found->second.width;height=found->second.height;
+    } else {
+        if(!s.scene.complete)return result;
+        fbo=s.scene.resolved.fbo;width=s.scene.width;height=s.scene.height;
+    }
+    result.width=width;result.height=height;
+    result.rgba.resize(static_cast<std::size_t>(width)*height*4u);
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
+    gl.PixelStorei(GL_PACK_ALIGNMENT,1);
+    // Rows come back in the same top-first order Vulkan reads them.
+    gl.ReadPixels(0,0,static_cast<int>(width),static_cast<int>(height),GL_RGBA,GL_UNSIGNED_BYTE,result.rgba.data());
+    gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+    return result;
 }
 
 } // namespace hp2
 
-#endif // HP2_ENABLE_OPENGL
+#else // !HP2_ENABLE_OPENGL
+
+namespace hp2 {}
+
+#endif

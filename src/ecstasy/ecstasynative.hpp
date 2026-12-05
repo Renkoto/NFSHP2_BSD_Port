@@ -42,7 +42,8 @@ struct EcstasyNativeDraw {
     int alphaTest{};        // 0=none, 1=depth-sort, 2=authored
     int textureFunction{};
     float minification{};
-    float lodScale{1.0f};   // textureLod[0] = draw.textureQScale
+    float lodScale{1.0f};   // push-constant LOD scale (1<<MMIN shift, 1 for target samples)
+    float textureQScale{};  // per-draw projected-Q scale for the LOD computation
     float lodK{};           // textureLod[1] = mipK * 0.0625
     bool valid{};
 };
