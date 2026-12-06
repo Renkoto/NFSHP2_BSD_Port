@@ -354,7 +354,7 @@ struct EcstasyOpenGLDevice::Storage {
     // Scene fragment-shader variants (texture/alpha-test/minification class);
     // each has its own locations and uniform shadow. The uber program above
     // keeps serving post-process functions.
-    static constexpr int kSceneVariants=8;
+    static constexpr int kSceneVariants=16;
     GlProgram sceneProgram[kSceneVariants]{};
     GlUniformCache sceneCache[kSceneVariants]{};
     unsigned int activeProgram{};
@@ -572,6 +572,7 @@ void ApplyCachedTexture(Storage& s,unsigned int unit,unsigned int texture,unsign
 // cache is only trusted once a full set was issued after the last invalidation.
 void ApplyCachedUniform1i(Storage& s,const Storage::GlUniformCache& cache,int location,int& cached,int value)
 {
+    if(location<0)return;
     if(cache.valid && cached==value)return;
     s.gl.Uniform1i(location,value);
     cached=value;
@@ -580,6 +581,7 @@ void ApplyCachedUniform1i(Storage& s,const Storage::GlUniformCache& cache,int lo
 
 void ApplyCachedUniform1f(Storage& s,const Storage::GlUniformCache& cache,int location,float& cached,float value)
 {
+    if(location<0)return;
     if(cache.valid && cached==value)return;
     s.gl.Uniform1f(location,value);
     cached=value;
@@ -588,6 +590,7 @@ void ApplyCachedUniform1f(Storage& s,const Storage::GlUniformCache& cache,int lo
 
 void ApplyCachedUniform4f(Storage& s,const Storage::GlUniformCache& cache,int location,float (&cached)[4],const float value[4])
 {
+    if(location<0)return;
     if(cache.valid && cached[0]==value[0] && cached[1]==value[1] &&
        cached[2]==value[2] && cached[3]==value[3])return;
     s.gl.Uniform4f(location,value[0],value[1],value[2],value[3]);
@@ -685,11 +688,17 @@ bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
 
 // Variant index: textured? * alpha test? * minification class (0 authored
 // LOD, 1 PC UI, 2 hardware LOD). Untextured draws ignore the class.
-int SceneVariantIndex(bool textured,bool alphaTest,int minification)
+// `special` selects the general shader (linear colour, Q-scale, glyph bounds,
+// top-left clamp, showcase blend); plain draws use the lean one.
+int SceneVariantIndex(bool textured,bool alphaTest,int minification,bool special)
 {
-    if(!textured)return alphaTest ? 1:0;
-    const int klass=minification==-1 ? 1:minification==-2 ? 2:0;
-    return 2+(alphaTest ? 3:0)+klass;
+    int base;
+    if(!textured)base=alphaTest ? 1:0;
+    else {
+        const int klass=minification==-1 ? 1:minification==-2 ? 2:0;
+        base=2+(alphaTest ? 3:0)+klass;
+    }
+    return base+(special ? 8:0);
 }
 
 void EnsureProgram(Storage& s)
@@ -700,10 +709,13 @@ void EnsureProgram(Storage& s)
     // Scene variants are an optimisation: any failure falls back to the uber
     // program for that draw.
     for(int i=0;i<Storage::kSceneVariants;++i) {
-        const bool textured=i>=2;
-        const bool alpha=textured ? (i-2)>=3 : (i&1)!=0;
-        const int klass=textured ? (i-2)%3 : 0;
+        const int base=i%8;
+        const bool special=i>=8;
+        const bool textured=base>=2;
+        const bool alpha=textured ? (base-2)>=3 : (base&1)!=0;
+        const int klass=textured ? (base-2)%3 : 0;
         std::string defines="#define SCENE_ONLY 1\n";
+        if(!special)defines+="#define SCENE_PLAIN 1\n";
         if(!textured)defines+="#define NO_TEXTURE 1\n";
         else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":"#define MIN_LOD 1\n";
         if(alpha)defines+="#define ALPHA_TEST 1\n";
@@ -2188,7 +2200,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const bool texturedDraw=!shaderUntextured;
         int variant=-1;
         if(sceneFunction && s.sceneProgram[0].valid) {
-            variant=SceneVariantIndex(texturedDraw,prep.alphaTest!=0,minification);
+            const float qScaleValue=draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale;
+            const bool special=clamp || prep.hasGlyphBounds || showcase || prep.screenLinearColor || qScaleValue!=0.0f;
+            variant=SceneVariantIndex(texturedDraw,prep.alphaTest!=0,minification,special);
             if(!s.sceneProgram[variant].valid)variant=-1;
         }
         auto& p=variant>=0 ? s.sceneProgram[variant]:s.program;

@@ -134,6 +134,13 @@ void main() {
         return;
     }
 #endif
+#ifdef SCENE_PLAIN
+    // Common world draw: no linear colour, Q-scale, glyph bounds, top-left
+    // clamp or showcase blend, so none of that is compiled or interpolated.
+    vec4 tint = color;
+    float lod = -log2(abs(uvq.z)) * u_lodScale + u_lodK;
+    vec2 uv = uvq.xy / uvq.z;
+#else
     vec4 tint = u_linearColor != 0 ? colorLinear : color;
     float q = u_qScale == 0.0 ? uvq.z : gl_FragCoord.w * u_qScale;
     float lod = -log2(abs(q)) * u_lodScale + u_lodK;
@@ -145,6 +152,7 @@ void main() {
         vec2 extent = vec2(textureSize(u_image, 0));
         uv = clamp(uv, vec2(0.5) / extent, vec2(1.5) / extent);
     }
+#endif
 
 #ifdef PROBE_CONSTUV
     uv = vec2(0.5); lod = 0.0;
@@ -173,16 +181,24 @@ void main() {
     sampleColor.a *= 255.0 / 128.0;
 
     vec4 result;
+#if defined(SCENE_ONLY) && defined(NO_TEXTURE)
+    result = vec4(tint.rgb * (128.0 / 255.0), tint.a);
+#else
+#ifndef SCENE_ONLY
     if (u_texturing == 0) result = vec4(tint.rgb * (128.0 / 255.0), tint.a);
-    else if (u_textureFunction == 0) result = sampleColor * tint;
+    else
+#endif
+    if (u_textureFunction == 0) result = sampleColor * tint;
     else if (u_textureFunction == 1) result = sampleColor;
     else if (u_textureFunction == 2) result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a + tint.a);
     else result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a);
+#endif
 
 #if !defined(SCENE_ONLY) || defined(ALPHA_TEST)
     if (u_alphaTest == 1 && result.a == 0.0) discard;
     if (u_alphaTest == 2 && floor(clamp(result.a * 128.0, 0.0, 255.0)) <= 48.0) discard;
 #endif
+#ifndef SCENE_PLAIN
     if (u_showcaseBlend != 0) {
         // GS TEX0_2 TCC1/TFX0 gives 8-bit Cs and As before ALPHA_2; the fixed
         // ONE+ONE blend then sums the premultiplied value.
@@ -190,6 +206,7 @@ void main() {
         float sourceAlpha = floor(clamp(result.a * 128.0, 0.0, 255.0)) / 128.0;
         result.rgb = source * sourceAlpha;
     }
+#endif
     fragmentColor = result;
 }
 )glsl";
