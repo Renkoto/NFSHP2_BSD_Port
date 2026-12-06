@@ -280,6 +280,7 @@ struct EcstasyOpenGLDevice::Storage {
     void (*makeCurrent)(void* window,void* context){};
     void (*swapBuffers)(void* window){};
     void (*setSwapInterval)(void* window,int interval){};
+    void (*getDrawableSize)(void* window,int* width,int* height){};
     void* (*getProcAddress)(const char* name){};
     void (*destroyContext)(void* context){};
     GLProcs gl{};
@@ -1881,6 +1882,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     s.makeCurrent=options.makeCurrent;
     s.swapBuffers=options.swapBuffers;
     s.setSwapInterval=options.setSwapInterval;
+    s.getDrawableSize=options.getDrawableSize;
     s.getProcAddress=options.getProcAddress;
     s.destroyContext=options.destroyContext;
 
@@ -2366,7 +2368,18 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     gl.ColorMask(1,1,1,1);
     gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
     gl.Clear(GL_COLOR_BUFFER_BIT);
-    gl.BlitFramebuffer(0,0,w,h,0,h,w,0,GL_COLOR_BUFFER_BIT,s.sharpScaling ? GL_NEAREST:GL_LINEAR);
+    // Fit the logical canvas into the drawable, centred, like the Vulkan
+    // present blit; the scene may be larger or smaller than the window.
+    int drawableWidth=w,drawableHeight=h;
+    if(s.getDrawableSize)s.getDrawableSize(s.nativeWindow,&drawableWidth,&drawableHeight);
+    if(drawableWidth<=0 || drawableHeight<=0) {drawableWidth=w;drawableHeight=h;}
+    const double fit=std::min(static_cast<double>(drawableWidth)/s.logicalWidth,
+        static_cast<double>(drawableHeight)/s.logicalHeight);
+    const int presentWidth=std::min(drawableWidth,static_cast<int>(std::lround(s.logicalWidth*fit)));
+    const int presentHeight=std::min(drawableHeight,static_cast<int>(std::lround(s.logicalHeight*fit)));
+    const int presentLeft=(drawableWidth-presentWidth)/2,presentTop=(drawableHeight-presentHeight)/2;
+    gl.BlitFramebuffer(0,0,w,h,presentLeft,presentTop+presentHeight,presentLeft+presentWidth,presentTop,
+        GL_COLOR_BUFFER_BIT,s.sharpScaling || (presentWidth==w && presentHeight==h) ? GL_NEAREST:GL_LINEAR);
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
     GpuMark(s,"presentBlit");
     CheckError(s,"present");

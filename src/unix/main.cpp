@@ -48,6 +48,7 @@ void DestroyOpenGLContext(void* context);
 void MakeOpenGLCurrent(void* window,void* context);
 void SwapOpenGLBuffers(void* window);
 void* GetOpenGLProcAddress(const char* name);
+void GetOpenGLDrawableSize(void* window,int* width,int* height);
 void SetOpenGLSwapInterval(void* window,int interval);
 #endif
 
@@ -589,6 +590,7 @@ private:
             options.makeCurrent=MakeOpenGLCurrent;
             options.swapBuffers=SwapOpenGLBuffers;
             options.setSwapInterval=SetOpenGLSwapInterval;
+            options.getDrawableSize=GetOpenGLDrawableSize;
             options.getProcAddress=GetOpenGLProcAddress;
             options.destroyContext=DestroyOpenGLContext;
             options.vsync=settings.vsync;

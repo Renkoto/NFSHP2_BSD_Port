@@ -1288,6 +1288,7 @@ struct EcstasyOpenGLOptions {
     void (*makeCurrent)(void* window,void* context){};
     void (*swapBuffers)(void* window){};
     void (*setSwapInterval)(void* window,int interval){};
+    void (*getDrawableSize)(void* window,int* width,int* height){};
     void* (*getProcAddress)(const char* name){};
     void (*destroyContext)(void* context){};
     bool vsync{true};

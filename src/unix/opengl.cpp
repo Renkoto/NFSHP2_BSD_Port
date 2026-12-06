@@ -48,6 +48,11 @@ void SwapOpenGLBuffers(void* window)
     SDL_GL_SwapWindow(static_cast<SDL_Window*>(window));
 }
 
+void GetOpenGLDrawableSize(void* window,int* width,int* height)
+{
+    SDL_GL_GetDrawableSize(static_cast<SDL_Window*>(window),width,height);
+}
+
 void* GetOpenGLProcAddress(const char* name)
 {
     return SDL_GL_GetProcAddress(name);
