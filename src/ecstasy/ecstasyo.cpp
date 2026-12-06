@@ -119,6 +119,9 @@ struct GLProcs {
     void (*GetQueryObjectiv)(unsigned int,unsigned int,int*){};
     void (*GetQueryObjectui64v)(unsigned int,unsigned int,unsigned long long*){};
     void (*QueryCounter)(unsigned int,unsigned int){};
+    void* (*FenceSync)(unsigned int,unsigned int){};
+    unsigned int (*ClientWaitSync)(void*,unsigned int,std::uint64_t){};
+    void (*DeleteSync)(void*){};
     unsigned int (*GetError)(){};
     void (*GetIntegerv)(unsigned int,int*){};
     const unsigned char* (*GetString)(unsigned int){};
@@ -175,7 +178,7 @@ struct GLProcs {
         bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
-        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(QueryCounter,"glQueryCounter",false);bind(GetError,"glGetError");
+        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(QueryCounter,"glQueryCounter",false);bind(FenceSync,"glFenceSync",false);bind(ClientWaitSync,"glClientWaitSync",false);bind(DeleteSync,"glDeleteSync",false);bind(GetError,"glGetError");
         bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
         bind(ReadPixels,"glReadPixels");
         bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
@@ -371,6 +374,7 @@ struct EcstasyOpenGLDevice::Storage {
         int left{},top{},width{},height{};
         double scaleX{},scaleY{},translationX{},translationY{};
         unsigned int buffer{};
+        void* fence{}; // signalled once the pack-buffer copy finished on the GPU
         std::uint64_t frame{};
         float SampleX(int index) const {
             const float source=static_cast<float>(static_cast<std::int64_t>(request.x)+index)+0.5f;
@@ -1727,6 +1731,17 @@ void CollectDepthReadbacks(Storage& s)
     std::vector<Storage::DepthReadback> waiting;
     for(auto& copy:s.depthReadbacks) {
         if(copy.frame>=s.frameNumber) {waiting.push_back(std::move(copy));continue;}
+        // Mapping a pack buffer the GPU is still writing stalls the CPU until
+        // the previous frame finishes, which serialises CPU and GPU. Wait for
+        // the fence instead and only force the map after a few frames.
+        constexpr std::uint64_t kMaxReadbackAge=4;
+        const std::uint64_t age=s.frameNumber-copy.frame;
+        if(copy.fence && gl.ClientWaitSync) {
+            if(age<kMaxReadbackAge && gl.ClientWaitSync(copy.fence,0,0)==0x911Bu) { // GL_TIMEOUT_EXPIRED
+                waiting.push_back(std::move(copy));continue;
+            }
+            gl.DeleteSync(copy.fence);copy.fence=nullptr;
+        } else if(age<2) {waiting.push_back(std::move(copy));continue;}
         const auto& request=copy.request;
         const float* source=nullptr;
         if(copy.buffer && copy.width>0 && copy.height>0) {
@@ -1817,6 +1832,7 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
             gl.BufferData(GL_PIXEL_PACK_BUFFER,static_cast<long long>(copy.width)*copy.height*
                 static_cast<long long>(sizeof(float)),nullptr,GL_STREAM_READ);
             gl.ReadPixels(copy.left,copy.top,copy.width,copy.height,GL_DEPTH_COMPONENT,GL_FLOAT,nullptr);
+            if(gl.FenceSync)copy.fence=gl.FenceSync(0x9117,0); // GL_SYNC_GPU_COMMANDS_COMPLETE
         }
         gl.BindBuffer(GL_PIXEL_PACK_BUFFER,0);
     }
@@ -2029,7 +2045,10 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.smaa.emptyVao)gl.DeleteVertexArrays(1,&s.smaa.emptyVao);
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
     if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
-    for(const auto& copy:s.depthReadbacks)if(copy.buffer)gl.DeleteBuffers(1,&copy.buffer);
+    for(const auto& copy:s.depthReadbacks) {
+        if(copy.fence&&gl.DeleteSync)gl.DeleteSync(copy.fence);
+        if(copy.buffer)gl.DeleteBuffers(1,&copy.buffer);
+    }
     for(const auto buffer:s.freeDepthBuffers)gl.DeleteBuffers(1,&buffer);
     if(s.timerQueries[0])gl.DeleteQueries(2,s.timerQueries);
 }
