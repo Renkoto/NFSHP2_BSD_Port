@@ -1538,8 +1538,10 @@ bool BuildSmaa(Storage& s)
         // The library exposes only the stage's half of its functions.
         const std::string vs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_PS 0\n"+opengl::smaaLibrary+vertex[i];
         const std::string fs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_VS 0\n"+opengl::smaaLibrary+fragment[i];
-        const auto v=CompileStage(gl,GL_VERTEX_SHADER,vs.c_str());
-        const auto f=CompileStage(gl,GL_FRAGMENT_SHADER,fs.c_str());
+        const char* vsSource=vs.c_str();
+        const char* fsSource=fs.c_str();
+        const auto v=CompileStage(gl,GL_VERTEX_SHADER,&vsSource,1);
+        const auto f=CompileStage(gl,GL_FRAGMENT_SHADER,&fsSource,1);
         bool ok=v && f;
         unsigned int id=0;
         if(ok) {
