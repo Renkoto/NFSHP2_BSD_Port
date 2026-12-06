@@ -146,6 +146,12 @@ void main() {
         uv = clamp(uv, vec2(0.5) / extent, vec2(1.5) / extent);
     }
 
+#ifdef PROBE_CONSTUV
+    uv = vec2(0.5); lod = 0.0;
+#endif
+#ifdef PROBE_MATHONLY
+    vec4 sampleColor = vec4(fract(uv * 7.0 + lod), fract(lod), 1.0);
+#else
     vec4 sampleColor = vec4(1.0);
 #if !defined(SCENE_ONLY) || !defined(NO_TEXTURE)
 #if !defined(SCENE_ONLY) || defined(MIN_UI)
@@ -161,6 +167,7 @@ void main() {
         textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
 #else
     ;
+#endif
 #endif
 #endif
     sampleColor.a *= 255.0 / 128.0;

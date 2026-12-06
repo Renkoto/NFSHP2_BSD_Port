@@ -282,7 +282,7 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
-    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing, 4 1x1 texture, 8 nearest/no mips
+    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing, 4 1x1 texture, 8 nearest/no mips, 16 constant uv, 32 math only
     unsigned int nearestSampler{};
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
@@ -707,6 +707,8 @@ void EnsureProgram(Storage& s)
         if(!textured)defines+="#define NO_TEXTURE 1\n";
         else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":"#define MIN_LOD 1\n";
         if(alpha)defines+="#define ALPHA_TEST 1\n";
+        if(s.probe&16u)defines+="#define PROBE_CONSTUV 1\n";
+        if(s.probe&32u)defines+="#define PROBE_MATHONLY 1\n";
         BuildProgram(s,defines.c_str(),s.sceneProgram[i]);
     }
     s.gl.UseProgram(s.program.id);
@@ -1916,6 +1918,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         if(std::strstr(probe,"notex"))s.probe|=2u;
         if(std::strstr(probe,"white"))s.probe|=4u;
         if(std::strstr(probe,"nearest"))s.probe|=8u;
+        if(std::strstr(probe,"constuv"))s.probe|=16u;
+        if(std::strstr(probe,"mathonly"))s.probe|=32u;
     }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
