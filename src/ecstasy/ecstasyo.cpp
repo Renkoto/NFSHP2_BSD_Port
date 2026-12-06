@@ -282,6 +282,7 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
+    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing (GPU bound analysis)
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
@@ -1902,6 +1903,12 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         for(unsigned bit=0;bit<5;++bit)
             if(std::strstr(skip,names[bit]))s.skipPasses|=1u<<bit;
     }
+    // HP2_GL_PROBE=tiny,notex: diagnostic only. "tiny" clamps every draw's
+    // scissor to 32x32 (removes fragment cost), "notex" skips texture fetches.
+    if(const char* probe=std::getenv("HP2_GL_PROBE")) {
+        if(std::strstr(probe,"tiny"))s.probe|=1u;
+        if(std::strstr(probe,"notex"))s.probe|=2u;
+    }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
     if(s.debug && gl.DebugMessageCallback) {
@@ -2128,8 +2135,13 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(vw<=0 || vh<=0)return;
         ApplyCachedViewport(s,vx,vy,vw,vh);
         ApplyCachedDepthRange(s,prep.depthRange[0],prep.depthRange[1]);
-        if(prep.scissor[2]>0 && prep.scissor[3]>0)
-            ApplyCachedScissor(s,prep.scissor.data());
+        auto scissorRect=prep.scissor;
+        if(s.probe&1 && scissorRect[2]>0 && scissorRect[3]>0) {
+            scissorRect[2]=std::min<decltype(scissorRect[2])>(scissorRect[2],32);
+            scissorRect[3]=std::min<decltype(scissorRect[3])>(scissorRect[3],32);
+        }
+        if(scissorRect[2]>0 && scissorRect[3]>0)
+            ApplyCachedScissor(s,scissorRect.data());
         else return; // empty scissor rejects everything, as in Vulkan
 
         const auto blend=DecodeBlend(prep.blend);
@@ -2159,7 +2171,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         // Opaque scene draws use a specialised variant (no discard, fewer
         // texture paths); post-process functions stay on the uber program.
         const bool sceneFunction=prep.textureFunction<4;
-        const bool texturedDraw=!untextured;
+        const bool shaderUntextured=untextured || (s.probe&2)!=0;
+        const bool texturedDraw=!shaderUntextured;
         int variant=-1;
         if(sceneFunction && s.sceneProgram[0].valid) {
             variant=SceneVariantIndex(texturedDraw,prep.alphaTest!=0,minification);
@@ -2171,7 +2184,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ApplyCachedUniform1i(s,u,p.textureFunction,u.textureFunction,prep.textureFunction);
         ApplyCachedUniform1i(s,u,p.alphaTest,u.alphaTest,prep.alphaTest);
         ApplyCachedUniform1i(s,u,p.minification,u.minification,minification);
-        ApplyCachedUniform1i(s,u,p.texturing,u.texturing,untextured ? 0:1);
+        ApplyCachedUniform1i(s,u,p.texturing,u.texturing,shaderUntextured ? 0:1);
         ApplyCachedUniform1i(s,u,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
         ApplyCachedUniform1i(s,u,p.linearColor,u.linearColor,prep.screenLinearColor ? 1:0);
         ApplyCachedUniform1i(s,u,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
