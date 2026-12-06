@@ -31,8 +31,7 @@ void main() {
 
 // u_minification: -1 = PC UI (linear, level 0), -2 = hardware LOD (selected
 // texture filter), otherwise the authored MMIN selector.
-[[maybe_unused]] constexpr char glFragmentShader[]=R"glsl(#version 330 core
-
+[[maybe_unused]] constexpr char glFragmentShader[]=R"glsl(
 uniform sampler2D u_image;
 uniform sampler2D u_magnified;
 uniform sampler2D u_ui;
@@ -57,6 +56,7 @@ noperspective in vec4 colorLinear;
 
 out vec4 fragmentColor;
 
+#ifndef SCENE_ONLY
 // PC final-image FXAA (Vulkan filterFxaa): diagonal-luma edge direction and
 // two edge-aligned spans select a bounded blend. Samples u_ui.
 vec4 filterFxaa(vec2 uv) {
@@ -83,7 +83,10 @@ vec4 filterFxaa(vec2 uv) {
     return vec4(candidate < low || candidate > high ? narrow : wide, center.a);
 }
 
+#endif
+
 void main() {
+#ifndef SCENE_ONLY
     // Native black-and-white feedback (Vulkan texture function 9): read the
     // green channel of the current frame copy.
     if (u_textureFunction == 9) {
@@ -130,6 +133,7 @@ void main() {
         fragmentColor = vec4(pow(corrected, vec3(100.0 / float(u_minification))), pixel.a);
         return;
     }
+#endif
     vec4 tint = u_linearColor != 0 ? colorLinear : color;
     float q = u_qScale == 0.0 ? uvq.z : gl_FragCoord.w * u_qScale;
     float lod = -log2(abs(q)) * u_lodScale + u_lodK;
@@ -142,11 +146,23 @@ void main() {
         uv = clamp(uv, vec2(0.5) / extent, vec2(1.5) / extent);
     }
 
-    vec4 sampleColor;
+    vec4 sampleColor = vec4(1.0);
+#if !defined(SCENE_ONLY) || !defined(NO_TEXTURE)
+#if !defined(SCENE_ONLY) || defined(MIN_UI)
     if (u_minification == -1) sampleColor = textureLod(u_ui, uv, 0.0);
-    else if (u_minification == -2) sampleColor = textureGrad(u_image, uv, dFdx(uv), dFdy(uv));
-    else sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
+    else
+#endif
+#if !defined(SCENE_ONLY) || defined(MIN_GRAD)
+    if (u_minification == -2) sampleColor = textureGrad(u_image, uv, dFdx(uv), dFdy(uv));
+    else
+#endif
+#if !defined(SCENE_ONLY) || defined(MIN_LOD)
+    sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
         textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
+#else
+    ;
+#endif
+#endif
     sampleColor.a *= 255.0 / 128.0;
 
     vec4 result;
@@ -156,8 +172,10 @@ void main() {
     else if (u_textureFunction == 2) result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a + tint.a);
     else result = vec4(sampleColor.rgb * tint.rgb + tint.a, sampleColor.a);
 
+#if !defined(SCENE_ONLY) || defined(ALPHA_TEST)
     if (u_alphaTest == 1 && result.a == 0.0) discard;
     if (u_alphaTest == 2 && floor(clamp(result.a * 128.0, 0.0, 255.0)) <= 48.0) discard;
+#endif
     if (u_showcaseBlend != 0) {
         // GS TEX0_2 TCC1/TFX0 gives 8-bit Cs and As before ALPHA_2; the fixed
         // ONE+ONE blend then sums the premultiplied value.

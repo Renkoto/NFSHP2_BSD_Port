@@ -349,6 +349,13 @@ struct EcstasyOpenGLDevice::Storage {
         float glyphBounds[4]{};
     };
     GlUniformCache uniformCache{};
+    // Scene fragment-shader variants (texture/alpha-test/minification class);
+    // each has its own locations and uniform shadow. The uber program above
+    // keeps serving post-process functions.
+    static constexpr int kSceneVariants=8;
+    GlProgram sceneProgram[kSceneVariants]{};
+    GlUniformCache sceneCache[kSceneVariants]{};
+    unsigned int activeProgram{};
     // Bumped whenever a texture/sampler is created or destroyed, which also
     // rebinds units underneath the draw loop.
     std::uint64_t textureEpoch{};
@@ -431,6 +438,8 @@ void InvalidateDrawState(Storage& s)
     // Post-process passes and target creation write the shared program's
     // uniforms directly, so their values are no longer known either.
     s.uniformCache=Storage::GlUniformCache{};
+    for(auto& cache:s.sceneCache)cache=Storage::GlUniformCache{};
+    s.activeProgram=0;
 }
 
 void ApplyCachedFramebuffer(Storage& s,unsigned int fbo)
@@ -558,25 +567,25 @@ void ApplyCachedTexture(Storage& s,unsigned int unit,unsigned int texture,unsign
 
 // Skip uniform uploads whose value already matches what the driver has. The
 // cache is only trusted once a full set was issued after the last invalidation.
-void ApplyCachedUniform1i(Storage& s,int location,int& cached,int value)
+void ApplyCachedUniform1i(Storage& s,const Storage::GlUniformCache& cache,int location,int& cached,int value)
 {
-    if(s.uniformCache.valid && cached==value)return;
+    if(cache.valid && cached==value)return;
     s.gl.Uniform1i(location,value);
     cached=value;
     ++s.profile.uniformCalls;
 }
 
-void ApplyCachedUniform1f(Storage& s,int location,float& cached,float value)
+void ApplyCachedUniform1f(Storage& s,const Storage::GlUniformCache& cache,int location,float& cached,float value)
 {
-    if(s.uniformCache.valid && cached==value)return;
+    if(cache.valid && cached==value)return;
     s.gl.Uniform1f(location,value);
     cached=value;
     ++s.profile.uniformCalls;
 }
 
-void ApplyCachedUniform4f(Storage& s,int location,float (&cached)[4],const float value[4])
+void ApplyCachedUniform4f(Storage& s,const Storage::GlUniformCache& cache,int location,float (&cached)[4],const float value[4])
 {
-    if(s.uniformCache.valid && cached[0]==value[0] && cached[1]==value[1] &&
+    if(cache.valid && cached[0]==value[0] && cached[1]==value[1] &&
        cached[2]==value[2] && cached[3]==value[3])return;
     s.gl.Uniform4f(location,value[0],value[1],value[2],value[3]);
     for(int i=0;i<4;++i)cached[i]=value[i];
@@ -599,10 +608,10 @@ void CheckError(Storage& s,const char* where)
 // Shaders
 // ---------------------------------------------------------------------------
 
-unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* source)
+unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* const* sources,int count)
 {
     const auto shader=gl.CreateShader(type);
-    gl.ShaderSource(shader,1,&source,nullptr);
+    gl.ShaderSource(shader,count,sources,nullptr);
     gl.CompileShader(shader);
     int ok=0;gl.GetShaderiv(shader,GL_COMPILE_STATUS,&ok);
     if(!ok) {
@@ -615,16 +624,19 @@ unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* source)
     return shader;
 }
 
-void EnsureProgram(Storage& s)
+// Builds one program from the shared vertex shader and the fragment shader
+// with the given #define block. Returns false (and logs) on failure.
+bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
 {
-    if(s.program.valid)return;
     GLProcs& gl=s.gl;
-    const auto vertex=CompileStage(gl,GL_VERTEX_SHADER,opengl::glVertexShader);
-    const auto fragment=CompileStage(gl,GL_FRAGMENT_SHADER,opengl::glFragmentShader);
+    const char* vertexSource[]={opengl::glVertexShader};
+    const char* fragmentSource[]={"#version 330 core\n",defines,opengl::glFragmentShader};
+    const auto vertex=CompileStage(gl,GL_VERTEX_SHADER,vertexSource,1);
+    const auto fragment=CompileStage(gl,GL_FRAGMENT_SHADER,fragmentSource,3);
     if(!vertex || !fragment) {
         if(vertex)gl.DeleteShader(vertex);
         if(fragment)gl.DeleteShader(fragment);
-        throw std::runtime_error("OpenGL backend: shader compilation failed");
+        return false;
     }
     const auto id=gl.CreateProgram();
     gl.AttachShader(id,vertex);gl.AttachShader(id,fragment);
@@ -636,14 +648,15 @@ void EnsureProgram(Storage& s)
         gl.GetProgramInfoLog(id,sizeof(log)-1,&length,log);
         std::fprintf(stderr,"[OpenGL] program link error: %.*s\n",length,log);
         gl.DeleteProgram(id);
-        throw std::runtime_error("OpenGL backend: shader link failed");
+        return false;
     }
-    auto& p=s.program;
+    p=GlProgram{};
     p.id=id;
     // Vulkan clip depth is [0,1]; with ARB_clip_control the shader passes z
     // through untouched, otherwise z is remapped to GL's [-w,w] (loses float
     // precision near 0, which matters for the near-projection shadow strips).
     gl.UseProgram(id);
+    s.activeProgram=0;
     gl.Uniform1f(gl.GetUniformLocation(id,"u_zRemap"),s.zeroToOne ? 0.0f:1.0f);
     p.image=gl.GetUniformLocation(id,"u_image");p.magnified=gl.GetUniformLocation(id,"u_magnified");
     p.ui=gl.GetUniformLocation(id,"u_ui");
@@ -661,9 +674,47 @@ void EnsureProgram(Storage& s)
     p.showcaseBlend=gl.GetUniformLocation(id,"u_showcaseBlend");
     p.linearColor=gl.GetUniformLocation(id,"u_linearColor");
     p.valid=true;
-    gl.UseProgram(id);
+    // Unused samplers are optimised out of the variants (location -1 is ignored).
     gl.Uniform1i(p.image,0);gl.Uniform1i(p.magnified,1);gl.Uniform1i(p.ui,2);
     gl.Uniform1i(p.depthTexture,3);gl.Uniform1i(p.palette,4);
+    return true;
+}
+
+// Variant index: textured? * alpha test? * minification class (0 authored
+// LOD, 1 PC UI, 2 hardware LOD). Untextured draws ignore the class.
+int SceneVariantIndex(bool textured,bool alphaTest,int minification)
+{
+    if(!textured)return alphaTest ? 1:0;
+    const int klass=minification==-1 ? 1:minification==-2 ? 2:0;
+    return 2+(alphaTest ? 3:0)+klass;
+}
+
+void EnsureProgram(Storage& s)
+{
+    if(s.program.valid)return;
+    if(!BuildProgram(s,"\n",s.program))
+        throw std::runtime_error("OpenGL backend: shader compilation failed");
+    // Scene variants are an optimisation: any failure falls back to the uber
+    // program for that draw.
+    for(int i=0;i<Storage::kSceneVariants;++i) {
+        const bool textured=i>=2;
+        const bool alpha=textured ? (i-2)>=3 : (i&1)!=0;
+        const int klass=textured ? (i-2)%3 : 0;
+        std::string defines="#define SCENE_ONLY 1\n";
+        if(!textured)defines+="#define NO_TEXTURE 1\n";
+        else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":"#define MIN_LOD 1\n";
+        if(alpha)defines+="#define ALPHA_TEST 1\n";
+        BuildProgram(s,defines.c_str(),s.sceneProgram[i]);
+    }
+    s.gl.UseProgram(s.program.id);
+    s.activeProgram=s.program.id;
+}
+
+void UseProgramCached(Storage& s,unsigned int id)
+{
+    if(s.activeProgram==id)return;
+    s.gl.UseProgram(id);
+    s.activeProgram=id;
 }
 
 // ---------------------------------------------------------------------------
@@ -1250,7 +1301,7 @@ bool RenderPalettePass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCom
     ApplyBlend(gl,DecodeBlend(draw.depthPalette->blend),draw.depthPalette->blendConstant);
 
     auto& p=s.program;
-    gl.UseProgram(p.id);
+    UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,draw.kind==EcstasyDrawKind::FogPass ? 5:6);
     gl.Uniform1i(p.texturing,1);
     gl.Uniform1i(p.alphaTest,0);
@@ -1340,7 +1391,7 @@ bool RenderFeedbackPass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCo
     gl.Disable(GL_BLEND);
 
     auto& p=s.program;
-    gl.UseProgram(p.id);
+    UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,destination ? 10:9);
     gl.Uniform1i(p.texturing,1);
     gl.Uniform1i(p.alphaTest,0);
@@ -1427,7 +1478,7 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
         gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
         gl.BindSampler(unit,s.linearSampler);
     }
-    gl.UseProgram(p.id);
+    UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,7);
     gl.Uniform1i(p.texturing,1);
     gl.Uniform1i(p.alphaTest,0);
@@ -1515,6 +1566,7 @@ bool BuildSmaa(Storage& s)
         m.steps[i]=gl.GetUniformLocation(id,"u_steps");m.diag[i]=gl.GetUniformLocation(id,"u_diag");
         m.corner[i]=gl.GetUniformLocation(id,"u_corner");
         gl.UseProgram(id);
+        s.activeProgram=0;
         const char* const names[]{"u_scene","u_edges","u_area","u_search","u_weights"};
         for(const char* name:names) {
             const int location=gl.GetUniformLocation(id,name);
@@ -1569,6 +1621,7 @@ bool RenderSmaa(Storage& s)
         gl.BindFramebuffer(GL_FRAMEBUFFER,outputs[i]);
         if(i<2) {gl.ClearColor(0.0f,0.0f,0.0f,0.0f);gl.Clear(GL_COLOR_BUFFER_BIT);}
         gl.UseProgram(m.program[i]);
+        s.activeProgram=0;
         gl.Uniform4f(m.rt[i],1.0f/static_cast<float>(s.width),1.0f/static_cast<float>(s.height),
             static_cast<float>(s.width),static_cast<float>(s.height));
         gl.Uniform1f(m.threshold[i],ultra ? 0.05f:0.1f);
@@ -1583,7 +1636,7 @@ bool RenderSmaa(Storage& s)
     }
     gl.DepthMask(1);
     gl.BindVertexArray(s.vao);
-    gl.UseProgram(s.program.id);
+    UseProgramCached(s,s.program.id);
     for(unsigned int unit=1;unit<3;++unit) {gl.ActiveTexture(GL_TEXTURE0+unit);gl.BindSampler(unit,0);}
     gl.ActiveTexture(GL_TEXTURE0);
     return true;
@@ -1613,7 +1666,7 @@ bool RenderFinalImagePass(Storage& s,unsigned int sourceTexture)
         gl.BindTexture(GL_TEXTURE_2D,sourceTexture);
         gl.BindSampler(unit,s.linearSampler);
     }
-    gl.UseProgram(p.id);
+    UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,fxaa ? 4:11);
     gl.Uniform1i(p.texturing,1);
     gl.Uniform1i(p.alphaTest,picture.brightness);
@@ -1910,6 +1963,7 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
+    for(auto& variant:s.sceneProgram)if(variant.id)gl.DeleteProgram(variant.id);
     for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
     if(s.smaa.area)gl.DeleteTextures(1,&s.smaa.area);
     if(s.smaa.search)gl.DeleteTextures(1,&s.smaa.search);
@@ -1968,7 +2022,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
 
     EnsureProgram(s);
     EnsureBuffers(s);
-    gl.UseProgram(s.program.id);
+    UseProgramCached(s,s.program.id);
     gl.BindVertexArray(s.vao);
     gl.Enable(GL_DEPTH_TEST);
     gl.DepthFunc(GL_LEQUAL);
@@ -2090,25 +2144,35 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         int minification=static_cast<int>(prep.minification);
         if(!draw.sampledTarget && draw.kind!=EcstasyDrawKind::FlailerPolygon &&
            s.textureFilter!=EcstasyTextureFilter::Authored)minification=-2;
-        auto& p=s.program;
-        auto& u=s.uniformCache;
-        ApplyCachedUniform1i(s,p.textureFunction,u.textureFunction,prep.textureFunction);
-        ApplyCachedUniform1i(s,p.alphaTest,u.alphaTest,prep.alphaTest);
-        ApplyCachedUniform1i(s,p.minification,u.minification,minification);
-        ApplyCachedUniform1i(s,p.texturing,u.texturing,untextured ? 0:1);
-        ApplyCachedUniform1i(s,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
-        ApplyCachedUniform1i(s,p.linearColor,u.linearColor,prep.screenLinearColor ? 1:0);
-        ApplyCachedUniform1i(s,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
-        ApplyCachedUniform1f(s,p.lodScale,u.lodScale,prep.lodScale);
-        ApplyCachedUniform1f(s,p.lodK,u.lodK,prep.lodK);
-        ApplyCachedUniform1f(s,p.qScale,u.qScale,
+        // Opaque scene draws use a specialised variant (no discard, fewer
+        // texture paths); post-process functions stay on the uber program.
+        const bool sceneFunction=prep.textureFunction<4;
+        const bool texturedDraw=!untextured;
+        int variant=-1;
+        if(sceneFunction && s.sceneProgram[0].valid) {
+            variant=SceneVariantIndex(texturedDraw,prep.alphaTest!=0,minification);
+            if(!s.sceneProgram[variant].valid)variant=-1;
+        }
+        auto& p=variant>=0 ? s.sceneProgram[variant]:s.program;
+        auto& u=variant>=0 ? s.sceneCache[variant]:s.uniformCache;
+        UseProgramCached(s,p.id);
+        ApplyCachedUniform1i(s,u,p.textureFunction,u.textureFunction,prep.textureFunction);
+        ApplyCachedUniform1i(s,u,p.alphaTest,u.alphaTest,prep.alphaTest);
+        ApplyCachedUniform1i(s,u,p.minification,u.minification,minification);
+        ApplyCachedUniform1i(s,u,p.texturing,u.texturing,untextured ? 0:1);
+        ApplyCachedUniform1i(s,u,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
+        ApplyCachedUniform1i(s,u,p.linearColor,u.linearColor,prep.screenLinearColor ? 1:0);
+        ApplyCachedUniform1i(s,u,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
+        ApplyCachedUniform1f(s,u,p.lodScale,u.lodScale,prep.lodScale);
+        ApplyCachedUniform1f(s,u,p.lodK,u.lodK,prep.lodK);
+        ApplyCachedUniform1f(s,u,p.qScale,u.qScale,
             draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
         const float glyph[4]={
             prep.hasGlyphBounds ? prep.glyphBounds[0]:0.0f,
             prep.hasGlyphBounds ? prep.glyphBounds[1]:0.0f,
             prep.hasGlyphBounds ? prep.glyphBounds[2]:0.0f,
             prep.hasGlyphBounds ? prep.glyphBounds[3]:0.0f};
-        ApplyCachedUniform4f(s,p.glyphBounds,u.glyphBounds,glyph);
+        ApplyCachedUniform4f(s,u,p.glyphBounds,u.glyphBounds,glyph);
         // Every mirrored location above has now been issued or verified.
         u.valid=true;
         if(profiling)s.profile.stateMs+=std::chrono::duration<double,std::milli>(
