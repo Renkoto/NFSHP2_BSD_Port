@@ -282,7 +282,8 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
-    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing (GPU bound analysis)
+    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing, 4 1x1 texture, 8 nearest/no mips
+    unsigned int nearestSampler{};
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
@@ -1202,6 +1203,11 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
         for(int i=0;i<3;++i)samplers[i]=resolved.samplers[i];
         textured=resolved.valid;
     }
+    if(s.probe&4 && !draw.sampledTarget && textured)texture=s.white.id; // keeps the fetch, removes cache misses
+    if(s.probe&8) {
+        if(!s.nearestSampler)s.nearestSampler=MakeSampler(s,false,-1,true,true,0.0f,1.0f);
+        for(auto& sampler:samplers)sampler=s.nearestSampler;
+    }
     // Resolving a texture may upload and rebind unit 0, and newly created
     // targets score a fresh epoch too (they also rebind the FBO). Only trust
     // the shadow when none of that happened since the last bind.
@@ -1908,6 +1914,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     if(const char* probe=std::getenv("HP2_GL_PROBE")) {
         if(std::strstr(probe,"tiny"))s.probe|=1u;
         if(std::strstr(probe,"notex"))s.probe|=2u;
+        if(std::strstr(probe,"white"))s.probe|=4u;
+        if(std::strstr(probe,"nearest"))s.probe|=8u;
     }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
@@ -1981,6 +1989,7 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.white.id)gl.DeleteTextures(1,&s.white.id);
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
+    if(s.nearestSampler)gl.DeleteSamplers(1,&s.nearestSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
     for(auto& variant:s.sceneProgram)if(variant.id)gl.DeleteProgram(variant.id);
     for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
@@ -2137,8 +2146,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ApplyCachedDepthRange(s,prep.depthRange[0],prep.depthRange[1]);
         auto scissorRect=prep.scissor;
         if(s.probe&1 && scissorRect[2]>0 && scissorRect[3]>0) {
-            scissorRect[2]=std::min<decltype(scissorRect[2])>(scissorRect[2],32);
-            scissorRect[3]=std::min<decltype(scissorRect[3])>(scissorRect[3],32);
+            scissorRect[2]=std::min<std::int32_t>(scissorRect[2],32);
+            scissorRect[3]=std::min<std::int32_t>(scissorRect[3],32);
         }
         if(scissorRect[2]>0 && scissorRect[3]>0)
             ApplyCachedScissor(s,scissorRect.data());
