@@ -356,6 +356,7 @@ struct EcstasyOpenGLDevice::Storage {
     GlProgram sceneProgram[kSceneVariants]{};
     GlUniformCache sceneCache[kSceneVariants]{};
     unsigned int activeProgram{};
+    int depthCopyRect[4]{}; // region of scene.depthCopyTexture valid this frame
     // Bumped whenever a texture/sampler is created or destroyed, which also
     // rebinds units underneath the draw loop.
     std::uint64_t textureEpoch{};
@@ -1263,13 +1264,22 @@ bool RenderPalettePass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCom
     const double bottom=std::clamp(y+static_cast<double>(draw.target->height)*sy,0.0,static_cast<double>(s.height));
     if(right<=left || bottom<=top)return false;
 
-    if(!copiedDepth) {
+    // The palette lookup only reads depth inside this pass's rectangle, so
+    // copy just that region. A later pass outside the copied region falls
+    // back to a full-image copy.
+    const int cx0=static_cast<int>(std::floor(left)),cy0=static_cast<int>(std::floor(top));
+    const int cx1=static_cast<int>(std::ceil(right)),cy1=static_cast<int>(std::ceil(bottom));
+    auto& copied=s.depthCopyRect;
+    const bool covered=copiedDepth && cx0>=copied[0] && cy0>=copied[1] && cx1<=copied[2] && cy1<=copied[3];
+    if(!covered) {
+        const bool full=copiedDepth; // second, uncovered rectangle: copy everything
+        const int bx0=full ? 0:cx0,by0=full ? 0:cy0;
+        const int bx1=full ? static_cast<int>(s.width):cx1,by1=full ? static_cast<int>(s.height):cy1;
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.depthCopyFbo);
-        gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test; copy the whole image
-        gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
-            0,0,static_cast<int>(s.width),static_cast<int>(s.height),
-            GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        gl.Disable(GL_SCISSOR_TEST); // blits honour the scissor test
+        gl.BlitFramebuffer(bx0,by0,bx1,by1,bx0,by0,bx1,by1,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        copied[0]=bx0;copied[1]=by0;copied[2]=bx1;copied[3]=by1;
         copiedDepth=true;
     }
 
