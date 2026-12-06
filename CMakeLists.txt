@@ -102,6 +102,7 @@ target_sources(NFSHP2Engine PRIVATE
     indep/src/munitions.cpp
     indep/src/speech/speechfn.cpp
     indep/src/ecstasy.cpp
+    src/ecstasy/ecstasynative.cpp
     indep/src/hudanim.cpp
     indep/src/language.cpp
     indep/src/gameflow.cpp
@@ -324,6 +325,15 @@ if(HP2_ENABLE_VULKAN)
     target_compile_definitions(NFSHP2Core PUBLIC HP2_ENABLE_VULKAN=1)
     target_link_libraries(NFSHP2Core PUBLIC Vulkan::Vulkan)
 endif()
+if(UNIX AND NOT APPLE)
+    set(_hp2_opengl_default ON)
+else()
+    set(_hp2_opengl_default OFF)
+endif()
+option(HP2_ENABLE_OPENGL "Build the OpenGL graphics backend" ${_hp2_opengl_default})
+if(HP2_ENABLE_OPENGL)
+    target_compile_definitions(NFSHP2Core PUBLIC HP2_ENABLE_OPENGL=1)
+endif()
 if(WIN32 AND HP2_ENABLE_VULKAN)
     target_link_libraries(NFSHP2Core PUBLIC shell32 user32 gdi32 comctl32 uuid)
     enable_language(RC)
@@ -349,9 +359,9 @@ if(WIN32 AND HP2_ENABLE_VULKAN)
         COMMENT "Copying the native SDL2 controller runtime")
 endif()
 
-# SDL2 + Vulkan host for Unix-like systems (FreeBSD, Linux). Audio uses OpenAL
-# by default; sndio remains available for hosts that prefer it.
-if(UNIX AND NOT APPLE AND HP2_ENABLE_VULKAN)
+# SDL2 + Vulkan/OpenGL host for Unix-like systems (FreeBSD, Linux).
+# Audio uses OpenAL by default; sndio remains available for hosts that prefer it.
+if(UNIX AND NOT APPLE AND (HP2_ENABLE_VULKAN OR HP2_ENABLE_OPENGL))
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
     find_package(Threads REQUIRED)
@@ -367,6 +377,12 @@ if(UNIX AND NOT APPLE AND HP2_ENABLE_VULKAN)
     target_link_libraries(NFSHP2 PRIVATE "$<LINK_GROUP:RESCAN,NFSHP2Engine,NFSHP2Core>"
         PkgConfig::SDL2 Threads::Threads)
     target_compile_options(NFSHP2 PRIVATE -Wall -Wextra)
+    # OpenGL functions are loaded at runtime via SDL_GL_GetProcAddress;
+    # we only need the Khronos glcorearb.h declarations (vendored, like Vulkan).
+    if(HP2_ENABLE_OPENGL)
+        target_include_directories(NFSHP2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gl/include")
+        target_sources(NFSHP2 PRIVATE src/ecstasy/ecstasyo.cpp src/unix/opengl.cpp)
+    endif()
     if(HP2_AUDIO_OPENAL)
         target_compile_definitions(NFSHP2 PRIVATE HP2_AUDIO_OPENAL=1)
         target_include_directories(NFSHP2 PRIVATE "${HP2_OPENAL_INCLUDE_DIR}")

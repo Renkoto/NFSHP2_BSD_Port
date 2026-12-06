@@ -800,7 +800,10 @@ NativePcSettings loadNativePcSettings(const std::filesystem::path& file)
         else if(key=="fullscreen_width")settings.fullscreenSize.first=PcSettingInteger(value,key);
         else if(key=="fullscreen_height")settings.fullscreenSize.second=PcSettingInteger(value,key);
         else if(key=="vsync")settings.vsync=PcSettingBoolean(value,key);
-        else if(key=="show_fps")settings.showFps=PcSettingBoolean(value,key);
+        else if(key=="renderer") {
+            if(value=="auto" || value=="vulkan" || value=="gl")settings.renderer=value;
+            else throw std::invalid_argument("Unknown PC renderer: "+value);
+        } else if(key=="show_fps")settings.showFps=PcSettingBoolean(value,key);
         else if(key=="monitor")settings.monitorDevice=value;
         else if(key=="video_adapter")settings.videoAdapter=value;
         else if(key=="frame_limit")settings.frameLimit=PcSettingInteger(value,key);
@@ -954,6 +957,7 @@ void saveNativePcSettings(const std::filesystem::path& file,const NativePcSettin
     output<<"# NFSHP2 PC settings. Progress is stored separately in profile.json.\nformat=2\n"
         <<"width="<<settings.width<<"\nheight="<<settings.height
         <<"\nfullscreen="<<settings.fullscreen<<"\nvsync="<<settings.vsync
+        <<"\nrenderer="<<settings.renderer
         <<"\nshow_fps="<<settings.showFps
         <<"\nmonitor="<<settings.monitorDevice<<"\nvideo_adapter="<<settings.videoAdapter<<"\nframe_limit="<<settings.frameLimit
         <<"\nrender_scale="<<settings.renderScale<<"\nsharp_scaling="<<settings.sharpScaling
@@ -1068,6 +1072,7 @@ void applyNativeProcessOverrides(NativePcSettings& settings,const NativeProcessL
     if(launch.anisotropy)settings.anisotropy=*launch.anisotropy;
     if(launch.skipMovies)settings.skipMovies=*launch.skipMovies;
     if(launch.showFps)settings.showFps=*launch.showFps;
+    if(launch.renderer)settings.renderer=*launch.renderer;
     validateNativePcSettings(settings);
 }
 }

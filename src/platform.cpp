@@ -411,7 +411,11 @@ NativeProcessLaunch ParseNativeProcessLaunch(const std::filesystem::path& execut
         } else if(argument=="--skip-movies" || argument=="--play-movies")result.skipMovies=argument=="--skip-movies";
         else if(argument=="--no-configurator")result.skipConfigurator=true;
         else if(argument=="--configure")result.configureOnly=true;
-        else if(argument=="--help" || argument=="-h")result.showHelp=true;
+        else if(argument=="--renderer") {
+            const auto value=next().u8string();
+            if(value=="auto" || value=="vulkan" || value=="gl")result.renderer=value;
+            else throw std::invalid_argument("--renderer must be auto, vulkan or gl");
+        } else if(argument=="--help" || argument=="-h")result.showHelp=true;
         else throw std::invalid_argument("Unknown native application option: "+argument.u8string());
     }
     if(!result.configurationSpecified)result.configuration=result.profileDirectory/NativeTrackOverrideFilename;

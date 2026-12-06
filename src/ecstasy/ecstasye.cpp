@@ -12759,7 +12759,7 @@ EcstasyVulkanColorReadback EcstasyVulkanDevice::Storage::ReadColorTarget(std::in
 }
 
 
-EcstasyVulkanDevice::EcstasyVulkanDevice(const EcstasyVulkanOptions& options):storage_(std::make_unique<Storage>(options)){}
+EcstasyVulkanDevice::EcstasyVulkanDevice(const EcstasyVulkanOptions& options):EcstasyDevice(),storage_(std::make_unique<Storage>(options)){}
 EcstasyVulkanDevice::~EcstasyVulkanDevice()=default;
 void EcstasyVulkanDevice::Render(EcstasyFrame& frame)
 {
@@ -12824,8 +12824,8 @@ void EcstasyVulkanDevice::SetSharpScaling(bool sharp) noexcept
 }
 std::uint32_t EcstasyVulkanDevice::Width() const noexcept{return storage_->options.width;}
 std::uint32_t EcstasyVulkanDevice::Height() const noexcept{return storage_->options.height;}
-const EcstasyVulkanFrameStatistics& EcstasyVulkanDevice::LastFrameStatistics() const noexcept{return storage_->statistics;}
-EcstasyVulkanColorReadback EcstasyVulkanDevice::ReadColorTarget(std::int32_t target)
+const EcstasyFrameStatistics* EcstasyVulkanDevice::LastFrameStatistics() const noexcept{return &storage_->statistics;}
+EcstasyColorReadback EcstasyVulkanDevice::ReadColorTarget(std::int32_t target)
 {
     return storage_->ReadColorTarget(target);
 }
