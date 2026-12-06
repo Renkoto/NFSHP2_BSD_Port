@@ -161,23 +161,24 @@ void main() {
     vec4 sampleColor = vec4(fract(uv * 7.0 + lod), fract(lod), 1.0);
 #else
     vec4 sampleColor = vec4(1.0);
-#if !defined(SCENE_ONLY) || !defined(NO_TEXTURE)
-#if !defined(SCENE_ONLY) || defined(MIN_UI)
-    if (u_minification == -1) sampleColor = textureLod(u_ui, uv, 0.0);
-    else
-#endif
-#if !defined(SCENE_ONLY) || defined(MIN_GRAD)
+#if defined(SCENE_ONLY)
+    // Scene variants are selected by u_minification, so each one fetches
+    // unconditionally (no uniform branch around the texture instruction).
+#if defined(MIN_UI)
+    sampleColor = textureLod(u_ui, uv, 0.0);
+#elif defined(MIN_GRAD)
     // Implicit derivatives of uv are exactly dFdx/dFdy(uv); the plain fetch
     // avoids the slower explicit-gradient (TXD) path.
-    if (u_minification == -2) sampleColor = texture(u_image, uv);
-    else
-#endif
-#if !defined(SCENE_ONLY) || defined(MIN_LOD)
+    sampleColor = texture(u_image, uv);
+#elif defined(MIN_LOD)
     sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
         textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
-#else
-    ;
 #endif
+#else
+    if (u_minification == -1) sampleColor = textureLod(u_ui, uv, 0.0);
+    else if (u_minification == -2) sampleColor = texture(u_image, uv);
+    else sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
+        textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
 #endif
 #endif
     sampleColor.a *= 255.0 / 128.0;
