@@ -285,8 +285,6 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
-    unsigned probe{}; // HP2_GL_PROBE bitmask: 1 tiny scissor, 2 no texturing, 4 1x1 texture, 8 nearest/no mips, 16 constant uv, 32 math only
-    unsigned int nearestSampler{};
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
@@ -419,10 +417,6 @@ struct EcstasyOpenGLDevice::Storage {
         std::uint64_t windowFrames{};
         std::map<std::string,double> window;
     } marks;
-    // CPU time between the same stage marks (HP2_GL_DEBUG only).
-    std::chrono::steady_clock::time_point cpuMarkLast{};
-    std::map<std::string,double> cpuWindow;
-    std::uint64_t cpuWindowFrames{};
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -433,10 +427,6 @@ struct EcstasyOpenGLDevice::Storage {
 namespace {
 
 using Storage=EcstasyOpenGLDevice::Storage;
-
-// ---------------------------------------------------------------------------
-// Draw-state shadow
-// ---------------------------------------------------------------------------
 
 // Forget everything after any code path that touches GL state directly
 // (post-process passes, target creation, clear, present). The next draw
@@ -606,10 +596,6 @@ void ApplyCachedUniform4f(Storage& s,const Storage::GlUniformCache& cache,int lo
     ++s.profile.uniformCalls;
 }
 
-// ---------------------------------------------------------------------------
-// Diagnostics
-// ---------------------------------------------------------------------------
-
 void CheckError(Storage& s,const char* where)
 {
     if(!s.debug)return;
@@ -617,10 +603,6 @@ void CheckError(Storage& s,const char* where)
         if(s.errorsLogged++<64)std::fprintf(stderr,"[OpenGL] error 0x%04x after %s\n",error,where);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Shaders
-// ---------------------------------------------------------------------------
 
 unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* const* sources,int count)
 {
@@ -727,8 +709,6 @@ void EnsureProgram(Storage& s)
         if(!textured)defines+="#define NO_TEXTURE 1\n";
         else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":"#define MIN_LOD 1\n";
         if(alpha)defines+="#define ALPHA_TEST 1\n";
-        if(s.probe&16u)defines+="#define PROBE_CONSTUV 1\n";
-        if(s.probe&32u)defines+="#define PROBE_MATHONLY 1\n";
         BuildProgram(s,defines.c_str(),s.sceneProgram[i]);
     }
     s.gl.UseProgram(s.program.id);
@@ -741,10 +721,6 @@ void UseProgramCached(Storage& s,unsigned int id)
     s.gl.UseProgram(id);
     s.activeProgram=id;
 }
-
-// ---------------------------------------------------------------------------
-// Samplers and textures
-// ---------------------------------------------------------------------------
 
 unsigned int MakeSampler(Storage& s,bool linearTexel,int mipmap /*-1 none,0 nearest,1 linear*/,
     bool repeatS,bool repeatT,float maxLod,float anisotropy)
@@ -927,10 +903,6 @@ void SweepTextures(Storage& s)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Render targets
-// ---------------------------------------------------------------------------
-
 void DestroyColorTarget(GLProcs& gl,GlColorTarget& target)
 {
     if(target.fbo)gl.DeleteFramebuffers(1,&target.fbo);
@@ -1112,10 +1084,6 @@ void EnsureScene(Storage& s)
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
 }
 
-// ---------------------------------------------------------------------------
-// Draw state
-// ---------------------------------------------------------------------------
-
 // Exact reduction of the GS ALPHA equation (A-B)*C+D, mirroring the Vulkan
 // pipeline builder. Lanes: 0=source colour, 1=destination colour, 2=zero.
 // Equations that need destination feedback fall back to plain blending.
@@ -1224,11 +1192,6 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
         texture=resolved.id;
         for(int i=0;i<3;++i)samplers[i]=resolved.samplers[i];
         textured=resolved.valid;
-    }
-    if(s.probe&4 && !draw.sampledTarget && textured)texture=s.white.id; // keeps the fetch, removes cache misses
-    if(s.probe&8) {
-        if(!s.nearestSampler)s.nearestSampler=MakeSampler(s,false,-1,true,true,0.0f,1.0f);
-        for(auto& sampler:samplers)sampler=s.nearestSampler;
     }
     // Resolving a texture may upload and rebind unit 0, and newly created
     // targets score a fresh epoch too (they also rebind the FBO). Only trust
@@ -1844,19 +1807,8 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
 }
 
 // Records the GPU time at which a stage of the frame finished (debug only).
-// Accumulates the CPU time since the previous mark under `label`.
-void CpuMark(Storage& s,const char* label)
-{
-    if(!s.debug)return;
-    const auto now=std::chrono::steady_clock::now();
-    if(std::strcmp(label,"start")!=0)
-        s.cpuWindow[label]+=std::chrono::duration<double,std::milli>(now-s.cpuMarkLast).count();
-    s.cpuMarkLast=now;
-}
-
 void GpuMark(Storage& s,const char* label)
 {
-    CpuMark(s,label);
     if(!s.debug || !s.gl.QueryCounter)return;
     auto& m=s.marks;
     const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuMarks::kSlots);
@@ -1915,10 +1867,6 @@ void CollectGpuTime(Storage& s)
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// EcstasyOpenGLDevice
-// ---------------------------------------------------------------------------
-
 EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     :storage_(std::make_unique<Storage>())
 {
@@ -1953,16 +1901,6 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         static constexpr const char* names[]={"fog","focus","dof","bw","filter"};
         for(unsigned bit=0;bit<5;++bit)
             if(std::strstr(skip,names[bit]))s.skipPasses|=1u<<bit;
-    }
-    // HP2_GL_PROBE=tiny,notex: diagnostic only. "tiny" clamps every draw's
-    // scissor to 32x32 (removes fragment cost), "notex" skips texture fetches.
-    if(const char* probe=std::getenv("HP2_GL_PROBE")) {
-        if(std::strstr(probe,"tiny"))s.probe|=1u;
-        if(std::strstr(probe,"notex"))s.probe|=2u;
-        if(std::strstr(probe,"white"))s.probe|=4u;
-        if(std::strstr(probe,"nearest"))s.probe|=8u;
-        if(std::strstr(probe,"constuv"))s.probe|=16u;
-        if(std::strstr(probe,"mathonly"))s.probe|=32u;
     }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
@@ -2036,7 +1974,6 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.white.id)gl.DeleteTextures(1,&s.white.id);
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
-    if(s.nearestSampler)gl.DeleteSamplers(1,&s.nearestSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
     for(auto& variant:s.sceneProgram)if(variant.id)gl.DeleteProgram(variant.id);
     for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
@@ -2078,7 +2015,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     CollectGpuMarks(s);
     GpuMark(s,"start");
     CollectDepthReadbacks(s);
-    CpuMark(s,"collect");
     {
         auto kept=s.statistics;
         s.statistics=EcstasyVulkanFrameStatistics{};
@@ -2195,11 +2131,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(vw<=0 || vh<=0)return;
         ApplyCachedViewport(s,vx,vy,vw,vh);
         ApplyCachedDepthRange(s,prep.depthRange[0],prep.depthRange[1]);
-        auto scissorRect=prep.scissor;
-        if(s.probe&1 && scissorRect[2]>0 && scissorRect[3]>0) {
-            scissorRect[2]=std::min<std::int32_t>(scissorRect[2],32);
-            scissorRect[3]=std::min<std::int32_t>(scissorRect[3],32);
-        }
+        const auto& scissorRect=prep.scissor;
         if(scissorRect[2]>0 && scissorRect[3]>0)
             ApplyCachedScissor(s,scissorRect.data());
         else return; // empty scissor rejects everything, as in Vulkan
@@ -2231,8 +2163,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         // Opaque scene draws use a specialised variant (no discard, fewer
         // texture paths); post-process functions stay on the uber program.
         const bool sceneFunction=prep.textureFunction<4;
-        const bool shaderUntextured=untextured || (s.probe&2)!=0;
-        const bool texturedDraw=!shaderUntextured;
+        const bool texturedDraw=!untextured;
         int variant=-1;
         if(sceneFunction && s.sceneProgram[0].valid) {
             const float qScaleValue=draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale;
@@ -2246,7 +2177,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ApplyCachedUniform1i(s,u,p.textureFunction,u.textureFunction,prep.textureFunction);
         ApplyCachedUniform1i(s,u,p.alphaTest,u.alphaTest,prep.alphaTest);
         ApplyCachedUniform1i(s,u,p.minification,u.minification,minification);
-        ApplyCachedUniform1i(s,u,p.texturing,u.texturing,shaderUntextured ? 0:1);
+        ApplyCachedUniform1i(s,u,p.texturing,u.texturing,untextured ? 0:1);
         ApplyCachedUniform1i(s,u,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
         ApplyCachedUniform1i(s,u,p.linearColor,u.linearColor,prep.screenLinearColor ? 1:0);
         ApplyCachedUniform1i(s,u,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
@@ -2444,9 +2375,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     const auto presentStart=std::chrono::steady_clock::now();
     if(s.swapBuffers)s.swapBuffers(s.nativeWindow);
     const auto presentEnd=std::chrono::steady_clock::now();
-    CpuMark(s,"swap");
     if((s.frameNumber&255u)==0)SweepTextures(s);
-    CpuMark(s,"sweep");
     s.statistics.gatherMilliseconds=gatherMs;
     s.statistics.presentMilliseconds=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
     s.statistics.recordSubmitMilliseconds=std::max(0.0,
@@ -2456,7 +2385,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     if(s.debug) {
         auto& window=s.profileWindow;
         ++window.frames;
-        ++s.cpuWindowFrames;
         window.total.draws+=s.profile.draws;
         window.total.fboBinds+=s.profile.fboBinds;
         window.total.textureBinds+=s.profile.textureBinds;
@@ -2490,13 +2418,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames);
-            if(s.cpuWindowFrames) {
-                std::fprintf(stderr,"[OpenGL] cpu stages ms/frame:");
-                for(const auto& [label,total]:s.cpuWindow)
-                    std::fprintf(stderr," %s=%.2f",label.c_str(),total/static_cast<double>(s.cpuWindowFrames));
-                std::fprintf(stderr,"\n");
-                s.cpuWindow.clear();s.cpuWindowFrames=0;
-            }
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)

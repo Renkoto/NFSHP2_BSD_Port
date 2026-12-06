@@ -154,12 +154,6 @@ void main() {
     }
 #endif
 
-#ifdef PROBE_CONSTUV
-    uv = vec2(0.5); lod = 0.0;
-#endif
-#ifdef PROBE_MATHONLY
-    vec4 sampleColor = vec4(fract(uv * 7.0 + lod), fract(lod), 1.0);
-#else
     vec4 sampleColor = vec4(1.0);
 #if defined(SCENE_ONLY)
     // Scene variants are selected by u_minification, so each one fetches
@@ -179,7 +173,6 @@ void main() {
     else if (u_minification == -2) sampleColor = texture(u_image, uv);
     else sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
         textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
-#endif
 #endif
     sampleColor.a *= 255.0 / 128.0;
 
