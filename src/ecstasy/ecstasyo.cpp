@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,6 +104,7 @@ struct GLProcs {
     void (*VertexAttribPointer)(unsigned int,int,unsigned int,unsigned char,int,const void*){};
     void (*EnableVertexAttribArray)(unsigned int){};
     void (*DrawElements)(unsigned int,int,unsigned int,const void*){};
+    void (*DrawElementsBaseVertex)(unsigned int,int,unsigned int,const void*,int){};
     void (*DrawArrays)(unsigned int,int,int){};
     void (*Finish)(){};
     void (*DepthRange)(double,double){};
@@ -167,7 +169,8 @@ struct GLProcs {
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
+        bind(DrawElements,"glDrawElements");bind(DrawElementsBaseVertex,"glDrawElementsBaseVertex");
+        bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
         bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(GetError,"glGetError");
@@ -297,8 +300,55 @@ struct EcstasyOpenGLDevice::Storage {
     std::unordered_map<int,GlColorTarget> targets{};
     GlScene scene{};
 
-    unsigned int vao{},vbo{},ibo{};
-    std::size_t vboCapacity{},iboCapacity{};
+    unsigned int vao{},vbo{};
+    // Vertices and indices share one streaming buffer: a single glBufferData
+    // per draw costs far less than two on this driver. Indices are uploaded
+    // after the vertex block and addressed with a byte offset.
+    std::vector<std::uint8_t> geometryScratch;
+
+    // Shadow of the GL state the scene loop owns. Post-process passes and
+    // target creation invalidate it, so it is only ever used to skip calls
+    // that provably match the current driver state.
+    struct GlDrawStateCache {
+        bool fboValid{};
+        unsigned int framebuffer{};
+        bool viewportValid{};
+        int viewport[4]{};
+        bool depthRangeValid{};
+        double depthRange[2]{};
+        bool scissorValid{};
+        bool scissorEnabled{};
+        int scissor[4]{};
+        bool blendValid{};
+        bool blendEnabled{};
+        unsigned int blendEquation{},blendSource{},blendDestination{};
+        float blendConstant{};
+        bool depthValid{};
+        bool depthTest{},depthWrite{};
+        bool vaoValid{};
+        unsigned int boundVao{};
+        std::uint64_t textureEpoch{};
+        bool activeUnitValid{};
+        unsigned int activeUnit{};
+        bool textureValid[3]{};
+        unsigned int textures[3]{};
+        bool samplerValid[3]{};
+        unsigned int samplers[3]{};
+    };
+    GlDrawStateCache drawState{};
+    // Shadow of the scene program's uniform values. Post-process passes set
+    // the same locations directly, so this is invalidated with drawState.
+    struct GlUniformCache {
+        bool valid{};
+        int textureFunction{},alphaTest{},minification{},texturing{};
+        int showcaseBlend{},linearColor{},clampTopLeft{};
+        float lodScale{},lodK{},qScale{};
+        float glyphBounds[4]{};
+    };
+    GlUniformCache uniformCache{};
+    // Bumped whenever a texture/sampler is created or destroyed, which also
+    // rebinds units underneath the draw loop.
+    std::uint64_t textureEpoch{};
 
     std::array<std::uint32_t,2> sourceExtent{512u,448u}; // PAL display size of the current frame
     // Sun-depth tiles are read back through pixel-pack buffers and published
@@ -323,6 +373,22 @@ struct EcstasyOpenGLDevice::Storage {
     std::vector<DepthReadback> depthReadbacks;
     std::vector<unsigned int> freeDepthBuffers;
     EcstasyVulkanFrameStatistics statistics{};
+    // HP2_GL_DEBUG telemetry. Counts the exact GL work issued by the scene
+    // loop so the submit/gather split can be attributed per draw.
+    struct GlFrameProfile {
+        unsigned draws{}, fboBinds{}, textureBinds{}, samplerBinds{};
+        unsigned uniformCalls{}, stateCalls{}, bufferUploads{};
+        std::uint64_t uploadBytes{};
+        double drawSubmitMs{};
+        // Section breakdown of the draw loop (HP2_GL_DEBUG only).
+        double textureMs{}, stateMs{}, uploadMs{}, drawCallMs{};
+    };
+    struct GlProfileWindow {
+        std::uint64_t frames{};
+        GlFrameProfile total{};
+    };
+    GlFrameProfile profile{};
+    GlProfileWindow profileWindow{};
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -333,6 +399,173 @@ struct EcstasyOpenGLDevice::Storage {
 namespace {
 
 using Storage=EcstasyOpenGLDevice::Storage;
+
+// ---------------------------------------------------------------------------
+// Draw-state shadow
+// ---------------------------------------------------------------------------
+
+// Forget everything after any code path that touches GL state directly
+// (post-process passes, target creation, clear, present). The next draw
+// reissues the calls instead of trusting a stale shadow.
+void InvalidateDrawState(Storage& s)
+{
+    const auto epoch=s.textureEpoch;
+    s.drawState=Storage::GlDrawStateCache{};
+    s.drawState.textureEpoch=epoch;
+    // Post-process passes and target creation write the shared program's
+    // uniforms directly, so their values are no longer known either.
+    s.uniformCache=Storage::GlUniformCache{};
+}
+
+void ApplyCachedFramebuffer(Storage& s,unsigned int fbo)
+{
+    auto& cache=s.drawState;
+    if(!cache.fboValid || cache.framebuffer!=fbo) {
+        s.gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
+        cache.fboValid=true;cache.framebuffer=fbo;
+        ++s.profile.fboBinds;
+    }
+}
+
+void ApplyCachedViewport(Storage& s,int x,int y,int width,int height)
+{
+    auto& cache=s.drawState;
+    if(!cache.viewportValid || cache.viewport[0]!=x || cache.viewport[1]!=y ||
+       cache.viewport[2]!=width || cache.viewport[3]!=height) {
+        s.gl.Viewport(x,y,width,height);
+        cache.viewportValid=true;
+        cache.viewport[0]=x;cache.viewport[1]=y;
+        cache.viewport[2]=width;cache.viewport[3]=height;
+        ++s.profile.stateCalls;
+    }
+}
+
+void ApplyCachedDepthRange(Storage& s,double nearPlane,double farPlane)
+{
+    auto& cache=s.drawState;
+    if(!cache.depthRangeValid || cache.depthRange[0]!=nearPlane ||
+       cache.depthRange[1]!=farPlane) {
+        s.gl.DepthRange(nearPlane,farPlane);
+        cache.depthRangeValid=true;
+        cache.depthRange[0]=nearPlane;cache.depthRange[1]=farPlane;
+        ++s.profile.stateCalls;
+    }
+}
+
+void ApplyCachedScissor(Storage& s,const int* rectangle)
+{
+    auto& cache=s.drawState;
+    if(cache.scissorValid && cache.scissorEnabled &&
+       cache.scissor[0]==rectangle[0] && cache.scissor[1]==rectangle[1] &&
+       cache.scissor[2]==rectangle[2] && cache.scissor[3]==rectangle[3]) return;
+    if(!cache.scissorValid || !cache.scissorEnabled) {
+        s.gl.Enable(GL_SCISSOR_TEST);
+        cache.scissorEnabled=true;
+        ++s.profile.stateCalls;
+    }
+    s.gl.Scissor(rectangle[0],rectangle[1],rectangle[2],rectangle[3]);
+    cache.scissorValid=true;
+    cache.scissor[0]=rectangle[0];cache.scissor[1]=rectangle[1];
+    cache.scissor[2]=rectangle[2];cache.scissor[3]=rectangle[3];
+    ++s.profile.stateCalls;
+}
+
+void ApplyCachedBlend(Storage& s,const GlBlendState& blend,float constant)
+{
+    auto& cache=s.drawState;
+    const bool same=cache.blendValid && cache.blendEnabled==blend.enable &&
+        (!blend.enable || (cache.blendEquation==blend.equation &&
+         cache.blendSource==blend.source && cache.blendDestination==blend.destination &&
+         cache.blendConstant==constant));
+    if(same) return;
+    if(blend.enable) {
+        s.gl.Enable(GL_BLEND);
+        s.gl.BlendEquationSeparate(blend.equation,GL_FUNC_ADD);
+        s.gl.BlendFuncSeparate(blend.source,blend.destination,GL_ONE,GL_ZERO);
+        s.gl.BlendColor(constant,constant,constant,constant);
+        s.profile.stateCalls+=4;
+    } else {
+        s.gl.Disable(GL_BLEND);
+        ++s.profile.stateCalls;
+    }
+    cache.blendValid=true;cache.blendEnabled=blend.enable;
+    cache.blendEquation=blend.equation;cache.blendSource=blend.source;
+    cache.blendDestination=blend.destination;cache.blendConstant=constant;
+}
+
+void ApplyCachedDepth(Storage& s,bool test,bool write)
+{
+    auto& cache=s.drawState;
+    if(cache.depthValid && cache.depthTest==test && cache.depthWrite==write)return;
+    if(!cache.depthValid || cache.depthTest!=test) {
+        if(test)s.gl.Enable(GL_DEPTH_TEST);else s.gl.Disable(GL_DEPTH_TEST);
+        cache.depthTest=test;
+        ++s.profile.stateCalls;
+    }
+    if(!cache.depthValid || cache.depthWrite!=write) {
+        s.gl.DepthMask(write ? 1:0);
+        cache.depthWrite=write;
+        ++s.profile.stateCalls;
+    }
+    cache.depthValid=true;
+}
+
+void ApplyCachedVao(Storage& s,unsigned int vao)
+{
+    auto& cache=s.drawState;
+    if(!cache.vaoValid || cache.boundVao!=vao) {
+        s.gl.BindVertexArray(vao);
+        cache.vaoValid=true;cache.boundVao=vao;
+        ++s.profile.stateCalls;
+    }
+}
+
+void ApplyCachedTexture(Storage& s,unsigned int unit,unsigned int texture,unsigned int sampler)
+{
+    auto& cache=s.drawState;
+    if(!cache.textureValid[unit] || cache.textures[unit]!=texture) {
+        if(!cache.activeUnitValid || cache.activeUnit!=unit) {
+            s.gl.ActiveTexture(GL_TEXTURE0+unit);
+            cache.activeUnitValid=true;cache.activeUnit=unit;
+            ++s.profile.stateCalls;
+        }
+        s.gl.BindTexture(GL_TEXTURE_2D,texture);
+        cache.textureValid[unit]=true;cache.textures[unit]=texture;
+        ++s.profile.textureBinds;
+    }
+    if(!cache.samplerValid[unit] || cache.samplers[unit]!=sampler) {
+        s.gl.BindSampler(unit,sampler);
+        cache.samplerValid[unit]=true;cache.samplers[unit]=sampler;
+        ++s.profile.samplerBinds;
+    }
+}
+
+// Skip uniform uploads whose value already matches what the driver has. The
+// cache is only trusted once a full set was issued after the last invalidation.
+void ApplyCachedUniform1i(Storage& s,int location,int& cached,int value)
+{
+    if(s.uniformCache.valid && cached==value)return;
+    s.gl.Uniform1i(location,value);
+    cached=value;
+    ++s.profile.uniformCalls;
+}
+
+void ApplyCachedUniform1f(Storage& s,int location,float& cached,float value)
+{
+    if(s.uniformCache.valid && cached==value)return;
+    s.gl.Uniform1f(location,value);
+    cached=value;
+    ++s.profile.uniformCalls;
+}
+
+void ApplyCachedUniform4f(Storage& s,int location,float (&cached)[4],const float value[4])
+{
+    if(s.uniformCache.valid && cached[0]==value[0] && cached[1]==value[1] &&
+       cached[2]==value[2] && cached[3]==value[3])return;
+    s.gl.Uniform4f(location,value[0],value[1],value[2],value[3]);
+    for(int i=0;i<4;++i)cached[i]=value[i];
+    ++s.profile.uniformCalls;
+}
 
 // ---------------------------------------------------------------------------
 // Diagnostics
@@ -493,6 +726,7 @@ void DestroyTexture(Storage& s,GlTexture& texture)
     for(auto& sampler:texture.samplers)
         if(texture.valid && sampler)s.gl.DeleteSamplers(1,&sampler);
     texture=GlTexture{};
+    ++s.textureEpoch; // ids may be reused; the draw-state shadow is stale
 }
 
 // Uploads the complete authored mip chain and builds the same three samplers
@@ -525,6 +759,7 @@ bool UploadTexture(Storage& s,const TextureInfo& info,bool repeatedPadding,GlTex
     }
 
     DestroyTexture(s,out);
+    ++s.textureEpoch; // a fresh upload rebinds unit 0 underneath the loop
     gl.GenTextures(1,&out.id);
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D,out.id);
@@ -615,6 +850,7 @@ void DestroyColorTarget(GLProcs& gl,GlColorTarget& target)
 void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std::uint32_t height,bool withDepth)
 {
     GLProcs& gl=s.gl;
+    ++s.textureEpoch; // creates/binds a texture and an FBO mid-frame
     DestroyColorTarget(gl,target);
     target.width=width;target.height=height;
     gl.GenTextures(1,&target.colorTexture);
@@ -824,10 +1060,9 @@ void EnsureBuffers(Storage& s)
     GLProcs& gl=s.gl;
     gl.GenVertexArrays(1,&s.vao);
     gl.GenBuffers(1,&s.vbo);
-    gl.GenBuffers(1,&s.ibo);
     gl.BindVertexArray(s.vao);
     gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
-    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER,s.ibo); // part of the VAO state
+    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER,s.vbo); // part of the VAO state
     const int stride=static_cast<int>(sizeof(EcstasyNativeVertex));
     gl.EnableVertexAttribArray(0);
     gl.VertexAttribPointer(0,4,GL_FLOAT,0,stride,reinterpret_cast<const void*>(offsetof(EcstasyNativeVertex,position)));
@@ -877,7 +1112,6 @@ void ClearDepthTarget(Storage& s,unsigned int fbo)
 // offscreen target) on units 0..2 with the matching samplers.
 bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& textured)
 {
-    GLProcs& gl=s.gl;
     unsigned int texture=s.white.id;
     unsigned int samplers[3]={s.linearSampler,s.linearSampler,s.linearSampler};
     textured=false;
@@ -899,11 +1133,12 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
         for(int i=0;i<3;++i)samplers[i]=resolved.samplers[i];
         textured=resolved.valid;
     }
-    for(unsigned int unit=0;unit<3;++unit) {
-        gl.ActiveTexture(GL_TEXTURE0+unit);
-        gl.BindTexture(GL_TEXTURE_2D,texture);
-        gl.BindSampler(unit,samplers[unit]);
-    }
+    // Resolving a texture may upload and rebind unit 0, and newly created
+    // targets score a fresh epoch too (they also rebind the FBO). Only trust
+    // the shadow when none of that happened since the last bind.
+    if(s.textureEpoch!=s.drawState.textureEpoch)InvalidateDrawState(s);
+    for(unsigned int unit=0;unit<3;++unit)
+        ApplyCachedTexture(s,unit,texture,samplers[unit]);
     return true;
 }
 
@@ -1625,7 +1860,6 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.smaa.search)gl.DeleteTextures(1,&s.smaa.search);
     if(s.smaa.emptyVao)gl.DeleteVertexArrays(1,&s.smaa.emptyVao);
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
-    if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
     if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
     for(const auto& copy:s.depthReadbacks)if(copy.buffer)gl.DeleteBuffers(1,&copy.buffer);
     for(const auto buffer:s.freeDepthBuffers)gl.DeleteBuffers(1,&buffer);
@@ -1662,6 +1896,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         s.statistics.completedGpuFrame=kept.completedGpuFrame;
         s.statistics.gpuTimeAvailable=kept.gpuTimeAvailable;
     }
+    s.profile=Storage::GlFrameProfile{};
     const auto timerSlot=static_cast<unsigned int>(s.frameNumber&1u);
     if(s.timerQueries[timerSlot] && !s.timerPending[timerSlot]) {
         s.gl.BeginQuery(GL_TIME_ELAPSED,s.timerQueries[timerSlot]);
@@ -1683,45 +1918,28 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     bool copiedDepth=false;
     std::uint32_t copiedFeedbackGroup=0;
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
+    InvalidateDrawState(s);
 
-    for(const auto& draw:frame.Commands()) {
-        if(IsPostProcessKind(draw.kind)) {
-            if(s.skipPasses) {
-                const unsigned bit=draw.kind==EcstasyDrawKind::FogPass ? 0u:
-                    draw.kind==EcstasyDrawKind::FocusMaskPass ? 1u:
-                    draw.kind==EcstasyDrawKind::DepthOfFieldPass ? 2u:
-                    draw.kind==EcstasyDrawKind::BlackAndWhitePass ? 3u:
-                    draw.kind==EcstasyDrawKind::DestinationFilterPass ? 4u:5u;
-                if(s.skipPasses&(1u<<bit))continue;
-            }
-            if((draw.kind==EcstasyDrawKind::FogPass || draw.kind==EcstasyDrawKind::FocusMaskPass) &&
-               RenderPalettePass(s,frame,draw,copiedDepth))
-                continue;
-            if((draw.kind==EcstasyDrawKind::BlackAndWhitePass ||
-                draw.kind==EcstasyDrawKind::DestinationFilterPass) &&
-               RenderFeedbackPass(s,frame,draw,copiedFeedbackGroup))
-                continue;
-            if(draw.kind==EcstasyDrawKind::DepthOfFieldPass &&
-               RenderDepthOfFieldPass(s,frame,draw,copiedFeedbackGroup))
-                continue;
-            const auto index=static_cast<std::size_t>(draw.kind);
-            if(index<std::size(s.warnedUnsupported) && !s.warnedUnsupported[index]) {
-                s.warnedUnsupported[index]=true;
-                std::fprintf(stderr,"[OpenGL] post-process pass kind %zu is not implemented yet\n",index);
-            }
-            continue;
-        }
-        if(!draw.target)continue;
+    // Geometry batching. Each prepared draw is appended to a batch; the whole
+    // batch is uploaded with a single glBufferData and then drawn in its
+    // original order. The vertex data of the batch occupies the first region
+    // of the streaming buffer and the indices the second, so a draw only needs
+    // an index byte offset plus a base vertex. The buffer is never mapped nor
+    // read while it is being drawn from.
+    struct PendingDraw {
+        const EcstasyDrawCommand* draw{};
+        unsigned int fbo{};
+        std::uint32_t vertexStart{},indexStart{},indexCount{};
+        bool lineTopology{};
+        EcstasyNativeDraw prep;
+    };
+    std::vector<PendingDraw> pending;
+    pending.reserve(64);
+    std::size_t pendingVertices=0,pendingIndices=0;
 
-        unsigned int fbo{};std::uint32_t targetWidth{},targetHeight{};
-        BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
-        if(!fbo || !targetWidth || !targetHeight)continue;
-
-        const auto prepareStart=std::chrono::steady_clock::now();
-        const auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
-            s.logicalWidth,s.logicalHeight);
-        gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
-        if(!prep.valid)continue;
+    auto renderPending=[&](PendingDraw& entry) {
+        const auto& draw=*entry.draw;
+        const auto& prep=entry.prep;
 
         if(draw.target->id>=7 &&
            std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
@@ -1732,40 +1950,40 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 if(draw.target->id==14) {
                     // The environment target is updated partially; retain
                     // every untouched face from the previous frame.
-                    if(!target.initialized) {ClearTarget(s,fbo);target.initialized=true;}
-                    else ClearDepthTarget(s,fbo);
+                    if(!target.initialized) {ClearTarget(s,entry.fbo);target.initialized=true;}
+                    else ClearDepthTarget(s,entry.fbo);
                 } else {
-                    ClearTarget(s,fbo);target.initialized=true;
+                    ClearTarget(s,entry.fbo);target.initialized=true;
                 }
             }
+            InvalidateDrawState(s);
         }
-        gl.BindFramebuffer(GL_FRAMEBUFFER,fbo);
+        ApplyCachedFramebuffer(s,entry.fbo);
+        ApplyCachedVao(s,s.vao);
 
         const bool clamp=(draw.nativeRenderEggState&EcstasyRenderEggClampTopLeft)!=0 &&
             !draw.sampledTarget && draw.kind!=EcstasyDrawKind::ScreenFilterPolygon &&
             draw.kind!=EcstasyDrawKind::RenderTargetStrip;
         bool textured=false;
-        if(!BindDrawImage(s,draw,clamp,textured))continue;
+        const auto textureStart=std::chrono::steady_clock::now();
+        if(!BindDrawImage(s,draw,clamp,textured))return;
+        s.profile.textureMs+=std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-textureStart).count();
+        const auto stateStart=std::chrono::steady_clock::now();
 
         // Raster state. Viewport and scissor keep the top-left origin used by
         // the shared transform; see the file header.
         const int vx=static_cast<int>(prep.viewport[0]),vy=static_cast<int>(prep.viewport[1]);
         const int vw=static_cast<int>(prep.viewport[2]),vh=static_cast<int>(prep.viewport[3]);
-        if(vw<=0 || vh<=0)continue;
-        gl.Viewport(vx,vy,vw,vh);
-        gl.DepthRange(prep.depthRange[0],prep.depthRange[1]);
-        if(prep.scissor[2]>0 && prep.scissor[3]>0) {
-            gl.Enable(GL_SCISSOR_TEST);
-            gl.Scissor(prep.scissor[0],prep.scissor[1],prep.scissor[2],prep.scissor[3]);
-        } else continue; // empty scissor rejects everything, as in Vulkan
+        if(vw<=0 || vh<=0)return;
+        ApplyCachedViewport(s,vx,vy,vw,vh);
+        ApplyCachedDepthRange(s,prep.depthRange[0],prep.depthRange[1]);
+        if(prep.scissor[2]>0 && prep.scissor[3]>0)
+            ApplyCachedScissor(s,prep.scissor.data());
+        else return; // empty scissor rejects everything, as in Vulkan
 
         const auto blend=DecodeBlend(prep.blend);
-        if(blend.enable) {
-            gl.Enable(GL_BLEND);
-            gl.BlendEquationSeparate(blend.equation,GL_FUNC_ADD);
-            gl.BlendFuncSeparate(blend.source,blend.destination,GL_ONE,GL_ZERO);
-            gl.BlendColor(prep.blendConstant,prep.blendConstant,prep.blendConstant,prep.blendConstant);
-        } else gl.Disable(GL_BLEND);
+        ApplyCachedBlend(s,blend,prep.blendConstant);
 
         const bool solid=draw.kind==EcstasyDrawKind::SolidStrip ||
             draw.kind==EcstasyDrawKind::SolidReflectionStrip || draw.kind==EcstasyDrawKind::SolidSpecularStrip;
@@ -1778,41 +1996,155 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             gl.Enable(GL_BLEND);
             gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
             gl.BlendFuncSeparate(GL_ONE,GL_ONE,GL_ONE,GL_ZERO);
+            // Direct override: the next draw must reapply its own blend word.
+            s.drawState.blendValid=false;
+            s.profile.stateCalls+=3;
         }
 
-        if(prep.depth)gl.Enable(GL_DEPTH_TEST);else gl.Disable(GL_DEPTH_TEST);
-        gl.DepthMask(prep.depthWrite ? 1:0);
+        ApplyCachedDepth(s,prep.depth,prep.depthWrite);
 
         int minification=static_cast<int>(prep.minification);
         if(!draw.sampledTarget && draw.kind!=EcstasyDrawKind::FlailerPolygon &&
            s.textureFilter!=EcstasyTextureFilter::Authored)minification=-2;
         auto& p=s.program;
-        gl.Uniform1i(p.textureFunction,prep.textureFunction);
-        gl.Uniform1i(p.alphaTest,prep.alphaTest);
-        gl.Uniform1i(p.minification,minification);
-        gl.Uniform1i(p.texturing,untextured ? 0:1);
-        gl.Uniform1i(p.showcaseBlend,showcase ? 1:0);
-        gl.Uniform1i(p.linearColor,prep.screenLinearColor ? 1:0);
-        gl.Uniform1i(p.clampTopLeft,clamp ? 1:0);
-        gl.Uniform1f(p.lodScale,prep.lodScale);
-        gl.Uniform1f(p.lodK,prep.lodK);
-        gl.Uniform1f(p.qScale,draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
-        if(prep.hasGlyphBounds)
-            gl.Uniform4f(p.glyphBounds,prep.glyphBounds[0],prep.glyphBounds[1],
-                prep.glyphBounds[2],prep.glyphBounds[3]);
-        else gl.Uniform4f(p.glyphBounds,0.0f,0.0f,0.0f,0.0f);
+        auto& u=s.uniformCache;
+        ApplyCachedUniform1i(s,p.textureFunction,u.textureFunction,prep.textureFunction);
+        ApplyCachedUniform1i(s,p.alphaTest,u.alphaTest,prep.alphaTest);
+        ApplyCachedUniform1i(s,p.minification,u.minification,minification);
+        ApplyCachedUniform1i(s,p.texturing,u.texturing,untextured ? 0:1);
+        ApplyCachedUniform1i(s,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
+        ApplyCachedUniform1i(s,p.linearColor,u.linearColor,prep.screenLinearColor ? 1:0);
+        ApplyCachedUniform1i(s,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
+        ApplyCachedUniform1f(s,p.lodScale,u.lodScale,prep.lodScale);
+        ApplyCachedUniform1f(s,p.lodK,u.lodK,prep.lodK);
+        ApplyCachedUniform1f(s,p.qScale,u.qScale,
+            draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
+        const float glyph[4]={
+            prep.hasGlyphBounds ? prep.glyphBounds[0]:0.0f,
+            prep.hasGlyphBounds ? prep.glyphBounds[1]:0.0f,
+            prep.hasGlyphBounds ? prep.glyphBounds[2]:0.0f,
+            prep.hasGlyphBounds ? prep.glyphBounds[3]:0.0f};
+        ApplyCachedUniform4f(s,p.glyphBounds,u.glyphBounds,glyph);
+        // Every mirrored location above has now been issued or verified.
+        u.valid=true;
+        s.profile.stateMs+=std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-stateStart).count();
 
-        gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
-        gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(prep.vertices.size()*sizeof(EcstasyNativeVertex)),
-            prep.vertices.data(),GL_STREAM_DRAW);
-        gl.BufferData(GL_ELEMENT_ARRAY_BUFFER,static_cast<long long>(prep.indices.size()*sizeof(std::uint32_t)),
-            prep.indices.data(),GL_STREAM_DRAW);
-        gl.DrawElements(prep.lineTopology ? GL_LINES:GL_TRIANGLES,
-            static_cast<int>(prep.indices.size()),GL_UNSIGNED_INT,nullptr);
+        const auto drawCallStart=std::chrono::steady_clock::now();
+        gl.DrawElementsBaseVertex(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
+            static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+                pendingVertices*sizeof(EcstasyNativeVertex)+
+                entry.indexStart*sizeof(std::uint32_t))),
+            static_cast<int>(entry.vertexStart));
+        s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-drawCallStart).count();
+        ++s.profile.stateCalls;
+        ++s.profile.draws;
         ++s.statistics.drawBatches;
         if(draw.kind==EcstasyDrawKind::ParticleGroup && draw.particleGroup)
             s.statistics.particles+=draw.particleGroup->size();
+    };
+
+    auto flushPending=[&]() {
+        if(pending.empty())return;
+        // Preparing the batch may have created or resized targets, which
+        // rebinds GL objects behind the shadow's back.
+        InvalidateDrawState(s);
+        const auto submitStart=std::chrono::steady_clock::now();
+        if(pendingVertices || pendingIndices) {
+            const std::size_t vertexBytes=pendingVertices*sizeof(EcstasyNativeVertex);
+            const std::size_t indexBytes=pendingIndices*sizeof(std::uint32_t);
+            auto& scratch=s.geometryScratch;
+            scratch.resize(vertexBytes+indexBytes);
+            for(const auto& entry:pending) {
+                const std::size_t bytes=entry.prep.vertices.size()*sizeof(EcstasyNativeVertex);
+                if(bytes)std::memcpy(scratch.data()+entry.vertexStart*sizeof(EcstasyNativeVertex),
+                    entry.prep.vertices.data(),bytes);
+                const std::size_t indices=entry.prep.indices.size()*sizeof(std::uint32_t);
+                if(indices)std::memcpy(scratch.data()+vertexBytes+entry.indexStart*sizeof(std::uint32_t),
+                    entry.prep.indices.data(),indices);
+            }
+            const auto uploadStart=std::chrono::steady_clock::now();
+            gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
+            gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(scratch.size()),
+                scratch.data(),GL_STREAM_COPY);
+            s.profile.uploadMs+=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-uploadStart).count();
+            s.profile.bufferUploads+=1;
+            s.profile.uploadBytes+=vertexBytes+indexBytes;
+        }
+        for(auto& entry:pending)renderPending(entry);
+        s.profile.drawSubmitMs+=std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-submitStart).count();
+        pending.clear();
+        pendingVertices=0;
+        pendingIndices=0;
+    };
+
+    for(const auto& draw:frame.Commands()) {
+        if(IsPostProcessKind(draw.kind)) {
+            if(s.skipPasses) {
+                const unsigned bit=draw.kind==EcstasyDrawKind::FogPass ? 0u:
+                    draw.kind==EcstasyDrawKind::FocusMaskPass ? 1u:
+                    draw.kind==EcstasyDrawKind::DepthOfFieldPass ? 2u:
+                    draw.kind==EcstasyDrawKind::BlackAndWhitePass ? 3u:
+                    draw.kind==EcstasyDrawKind::DestinationFilterPass ? 4u:5u;
+                if(s.skipPasses&(1u<<bit))continue;
+            }
+            // The pass reads the scene as it stands, so everything prepared
+            // before it must be drawn first.
+            flushPending();
+            if((draw.kind==EcstasyDrawKind::FogPass || draw.kind==EcstasyDrawKind::FocusMaskPass) &&
+               RenderPalettePass(s,frame,draw,copiedDepth)) {
+                InvalidateDrawState(s);
+                continue;
+            }
+            if((draw.kind==EcstasyDrawKind::BlackAndWhitePass ||
+                draw.kind==EcstasyDrawKind::DestinationFilterPass) &&
+               RenderFeedbackPass(s,frame,draw,copiedFeedbackGroup)) {
+                InvalidateDrawState(s);
+                continue;
+            }
+            if(draw.kind==EcstasyDrawKind::DepthOfFieldPass &&
+               RenderDepthOfFieldPass(s,frame,draw,copiedFeedbackGroup)) {
+                InvalidateDrawState(s);
+                continue;
+            }
+            const auto index=static_cast<std::size_t>(draw.kind);
+            if(index<std::size(s.warnedUnsupported) && !s.warnedUnsupported[index]) {
+                s.warnedUnsupported[index]=true;
+                std::fprintf(stderr,"[OpenGL] post-process pass kind %zu is not implemented yet\n",index);
+            }
+            InvalidateDrawState(s);
+            continue;
+        }
+        if(!draw.target)continue;
+
+        unsigned int fbo{};std::uint32_t targetWidth{},targetHeight{};
+        BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
+        if(!fbo || !targetWidth || !targetHeight)continue;
+
+        const auto prepareStart=std::chrono::steady_clock::now();
+        auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
+            s.logicalWidth,s.logicalHeight);
+        gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
+        if(!prep.valid)continue;
+
+        PendingDraw entry;
+        entry.draw=&draw;
+        entry.fbo=fbo;
+        entry.vertexStart=static_cast<std::uint32_t>(pendingVertices);
+        entry.indexStart=static_cast<std::uint32_t>(pendingIndices);
+        entry.indexCount=static_cast<std::uint32_t>(prep.indices.size());
+        entry.lineTopology=prep.lineTopology;
+        pendingVertices+=prep.vertices.size();
+        pendingIndices+=prep.indices.size();
+        entry.prep=std::move(prep);
+        pending.push_back(std::move(entry));
+        if(pending.size()>=512)flushPending();
     }
+    flushPending();
     CheckError(s,"scene draws");
 
     // Publish any native source-depth tiles from the completed scene before
@@ -1858,6 +2190,46 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     s.statistics.recordSubmitMilliseconds=std::max(0.0,
         std::chrono::duration<double,std::milli>(presentStart-frameStart).count()-gatherMs);
     s.statistics.availableCpuThreads=1;s.statistics.commandRecordingThreads=1;
+
+    if(s.debug) {
+        auto& window=s.profileWindow;
+        ++window.frames;
+        window.total.draws+=s.profile.draws;
+        window.total.fboBinds+=s.profile.fboBinds;
+        window.total.textureBinds+=s.profile.textureBinds;
+        window.total.samplerBinds+=s.profile.samplerBinds;
+        window.total.uniformCalls+=s.profile.uniformCalls;
+        window.total.stateCalls+=s.profile.stateCalls;
+        window.total.bufferUploads+=s.profile.bufferUploads;
+        window.total.uploadBytes+=s.profile.uploadBytes;
+        window.total.drawSubmitMs+=s.profile.drawSubmitMs;
+        window.total.textureMs+=s.profile.textureMs;
+        window.total.stateMs+=s.profile.stateMs;
+        window.total.uploadMs+=s.profile.uploadMs;
+        window.total.drawCallMs+=s.profile.drawCallMs;
+        if((s.frameNumber%180u)==0u) {
+            const double frames=static_cast<double>(window.frames);
+            const double draws=static_cast<double>(window.total.draws);
+            std::fprintf(stderr,
+                "[OpenGL] profile frames=%.0f draws/frame=%.1f fbo/frame=%.1f tex/frame=%.1f "
+                "sampler/frame=%.1f uniform/frame=%.1f state/frame=%.1f uploads/frame=%.1f "
+                "bytes/frame=%.0f drawMs/frame=%.2f perDrawUs=%.2f gatherMs=%.2f submitMs=%.2f "
+                "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f\n",
+                frames,draws/frames,static_cast<double>(window.total.fboBinds)/frames,
+                static_cast<double>(window.total.textureBinds)/frames,
+                static_cast<double>(window.total.samplerBinds)/frames,
+                static_cast<double>(window.total.uniformCalls)/frames,
+                static_cast<double>(window.total.stateCalls)/frames,
+                static_cast<double>(window.total.bufferUploads)/frames,
+                static_cast<double>(window.total.uploadBytes)/frames,
+                window.total.drawSubmitMs/frames,
+                draws>0.0 ? window.total.drawSubmitMs*1000.0/draws : 0.0,
+                s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
+                window.total.textureMs/frames,window.total.stateMs/frames,
+                window.total.uploadMs/frames,window.total.drawCallMs/frames);
+            s.profileWindow=Storage::GlProfileWindow{};
+        }
+    }
 
     s.statistics.submittedFrame=s.frameNumber;
     s.statistics.presentationTarget=true;
