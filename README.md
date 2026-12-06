@@ -4,7 +4,9 @@ Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2
 
 ## Platform
 
-This port targets FreeBSD (built on FreeBSD 15.1 amd64). It requires a GPU with Vulkan 1.1+ support.
+This port targets FreeBSD (built on FreeBSD 15.1 amd64). It requires a GPU with Vulkan 1.1+ or OpenGL 3.3 core support.
+
+Both graphics backends are built by default. The renderer is chosen at run time: `auto` (the default) tries Vulkan first and falls back to OpenGL if Vulkan cannot be initialised. Force one with `--renderer vulkan` or `--renderer gl`, or set `renderer=auto|vulkan|gl` in `settings.ini`.
 
 Audio uses **OpenAL Soft** by default (instead of XAudio2 on Windows). sndio is available as an alternative backend.
 
@@ -31,6 +33,8 @@ cmake --build build -j$(nproc)
 
 To use sndio instead, configure with `-DHP2_AUDIO_OPENAL=OFF -DHP2_AUDIO_SNDIO=ON`.
 
+To build a single backend, pass `-DHP2_ENABLE_VULKAN=OFF` or `-DHP2_ENABLE_OPENGL=OFF`. A single-backend build always uses the backend it contains.
+
 The resulting executable is `build/NFSHP2`.
 
 ## Running
@@ -45,7 +49,7 @@ Settings live in `settings.ini` inside the profile directory.
 
 ## Linux
 
-The Linux build is not verified on hardware. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake) and uses OpenAL Soft for audio.
+The Linux build is not verified on hardware. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake) and uses OpenAL Soft for audio. The OpenGL backend needs no extra packages: its functions are loaded through SDL at run time.
 
 ## Credits
 
