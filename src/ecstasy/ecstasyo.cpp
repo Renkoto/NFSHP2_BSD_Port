@@ -415,6 +415,10 @@ struct EcstasyOpenGLDevice::Storage {
         std::uint64_t windowFrames{};
         std::map<std::string,double> window;
     } marks;
+    // CPU time between the same stage marks (HP2_GL_DEBUG only).
+    std::chrono::steady_clock::time_point cpuMarkLast{};
+    std::map<std::string,double> cpuWindow;
+    std::uint64_t cpuWindowFrames{};
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -1824,8 +1828,19 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
 }
 
 // Records the GPU time at which a stage of the frame finished (debug only).
+// Accumulates the CPU time since the previous mark under `label`.
+void CpuMark(Storage& s,const char* label)
+{
+    if(!s.debug)return;
+    const auto now=std::chrono::steady_clock::now();
+    if(std::strcmp(label,"start")!=0)
+        s.cpuWindow[label]+=std::chrono::duration<double,std::milli>(now-s.cpuMarkLast).count();
+    s.cpuMarkLast=now;
+}
+
 void GpuMark(Storage& s,const char* label)
 {
+    CpuMark(s,label);
     if(!s.debug || !s.gl.QueryCounter)return;
     auto& m=s.marks;
     const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuMarks::kSlots);
@@ -2044,6 +2059,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     CollectGpuMarks(s);
     GpuMark(s,"start");
     CollectDepthReadbacks(s);
+    CpuMark(s,"collect");
     {
         auto kept=s.statistics;
         s.statistics=EcstasyVulkanFrameStatistics{};
@@ -2409,7 +2425,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     const auto presentStart=std::chrono::steady_clock::now();
     if(s.swapBuffers)s.swapBuffers(s.nativeWindow);
     const auto presentEnd=std::chrono::steady_clock::now();
+    CpuMark(s,"swap");
     if((s.frameNumber&255u)==0)SweepTextures(s);
+    CpuMark(s,"sweep");
     s.statistics.gatherMilliseconds=gatherMs;
     s.statistics.presentMilliseconds=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
     s.statistics.recordSubmitMilliseconds=std::max(0.0,
@@ -2419,6 +2437,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     if(s.debug) {
         auto& window=s.profileWindow;
         ++window.frames;
+        ++s.cpuWindowFrames;
         window.total.draws+=s.profile.draws;
         window.total.fboBinds+=s.profile.fboBinds;
         window.total.textureBinds+=s.profile.textureBinds;
@@ -2452,6 +2471,13 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames);
+            if(s.cpuWindowFrames) {
+                std::fprintf(stderr,"[OpenGL] cpu stages ms/frame:");
+                for(const auto& [label,total]:s.cpuWindow)
+                    std::fprintf(stderr," %s=%.2f",label.c_str(),total/static_cast<double>(s.cpuWindowFrames));
+                std::fprintf(stderr,"\n");
+                s.cpuWindow.clear();s.cpuWindowFrames=0;
+            }
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
