@@ -1167,12 +1167,10 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     gl.DepthMask(0);
     gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
     gl.Clear(GL_COLOR_BUFFER_BIT);
-    // GS ALPHA equation 0x01020200: Cs*Ac + Cd*(1-Ac).
-    gl.Enable(GL_BLEND);
-    gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
-    gl.BlendFuncSeparate(GL_CONSTANT_ALPHA,GL_ONE_MINUS_CONSTANT_ALPHA,GL_ONE,GL_ZERO);
+    // GS ALPHA equation 0x01020200 is (Cs-0)*Ac + Cd: the taps accumulate
+    // additively (Vulkan decodes the same word; a lerp here darkens the blur).
     const float tapBlend=static_cast<float>(focus.jitterBlend)/128.0f;
-    gl.BlendColor(tapBlend,tapBlend,tapBlend,tapBlend);
+    ApplyBlend(gl,DecodeBlend(0x01020200u),tapBlend);
     for(unsigned int unit=0;unit<3;++unit) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
         gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
