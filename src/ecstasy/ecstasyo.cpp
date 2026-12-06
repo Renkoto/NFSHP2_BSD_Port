@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -117,6 +118,7 @@ struct GLProcs {
     void (*EndQuery)(unsigned int){};
     void (*GetQueryObjectiv)(unsigned int,unsigned int,int*){};
     void (*GetQueryObjectui64v)(unsigned int,unsigned int,unsigned long long*){};
+    void (*QueryCounter)(unsigned int,unsigned int){};
     unsigned int (*GetError)(){};
     void (*GetIntegerv)(unsigned int,int*){};
     const unsigned char* (*GetString)(unsigned int){};
@@ -173,7 +175,7 @@ struct GLProcs {
         bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
-        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(GetError,"glGetError");
+        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(QueryCounter,"glQueryCounter",false);bind(GetError,"glGetError");
         bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
         bind(ReadPixels,"glReadPixels");
         bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
@@ -288,6 +290,7 @@ struct EcstasyOpenGLDevice::Storage {
     GlProgram program{};
     unsigned int linearSampler{};   // render-target sampling
     GlTexture white{};
+    bool sceneHasImage{}; // resolved image holds a completed frame
     struct SmaaState {
         unsigned int program[3]{};
         int rt[3]{},threshold[3]{},steps[3]{},diag[3]{},corner[3]{};
@@ -389,6 +392,19 @@ struct EcstasyOpenGLDevice::Storage {
     };
     GlFrameProfile profile{};
     GlProfileWindow profileWindow{};
+    // GPU stage timestamps (HP2_GL_DEBUG only): marks[slot][i] is the GPU time
+    // at which the stage named labels[slot][i] finished.
+    struct GpuMarks {
+        static constexpr unsigned kSlots=3,kMax=32;
+        unsigned int queries[kSlots][kMax]{};
+        const char* labels[kSlots][kMax]{};
+        unsigned count[kSlots]{};
+        std::uint64_t frame[kSlots]{};
+        bool pending[kSlots]{};
+        bool created{};
+        std::uint64_t windowFrames{};
+        std::map<std::string,double> window;
+    } marks;
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -1721,6 +1737,45 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
     for(auto& copy:queued)s.depthReadbacks.push_back(std::move(copy));
 }
 
+// Records the GPU time at which a stage of the frame finished (debug only).
+void GpuMark(Storage& s,const char* label)
+{
+    if(!s.debug || !s.gl.QueryCounter)return;
+    auto& m=s.marks;
+    const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuMarks::kSlots);
+    if(!m.created) {
+        for(auto& row:m.queries)s.gl.GenQueries(Storage::GpuMarks::kMax,row);
+        m.created=true;
+    }
+    if(m.frame[slot]!=s.frameNumber) {m.count[slot]=0;m.frame[slot]=s.frameNumber;}
+    if(m.count[slot]>=Storage::GpuMarks::kMax)return;
+    s.gl.QueryCounter(m.queries[slot][m.count[slot]],0x8E28); // GL_TIMESTAMP
+    m.labels[slot][m.count[slot]++]=label;
+    m.pending[slot]=true;
+}
+
+// Folds finished stage timestamps into the profile window without stalling.
+void CollectGpuMarks(Storage& s)
+{
+    if(!s.debug || !s.marks.created)return;
+    auto& m=s.marks;
+    for(unsigned slot=0;slot<Storage::GpuMarks::kSlots;++slot) {
+        if(!m.pending[slot] || m.frame[slot]==s.frameNumber || !m.count[slot])continue;
+        int available=0;
+        s.gl.GetQueryObjectiv(m.queries[slot][m.count[slot]-1],GL_QUERY_RESULT_AVAILABLE,&available);
+        if(!available)continue;
+        unsigned long long previous=0;
+        for(unsigned i=0;i<m.count[slot];++i) {
+            unsigned long long now=0;
+            s.gl.GetQueryObjectui64v(m.queries[slot][i],GL_QUERY_RESULT,&now);
+            if(i)m.window[m.labels[slot][i]]+=static_cast<double>(now-previous)*1.0e-6;
+            previous=now;
+        }
+        ++m.windowFrames;
+        m.pending[slot]=false;
+    }
+}
+
 // Collects the oldest finished GL_TIME_ELAPSED result without stalling.
 void CollectGpuTime(Storage& s)
 {
@@ -1888,6 +1943,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     double gatherMs=0.0;
     if(s.zeroToOne)gl.ClipControl(0x8CA1,0x935F);
     CollectGpuTime(s);
+    CollectGpuMarks(s);
+    GpuMark(s,"start");
     CollectDepthReadbacks(s);
     {
         auto kept=s.statistics;
@@ -1903,7 +1960,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         s.timerPending[timerSlot]=true;s.timerFrames[timerSlot]=s.frameNumber;
         gpuTimerRunning=true;
     }
-    EnsureScene(s);
+    {
+        const auto before=s.scene.fbo;const auto beforeW=s.scene.width,beforeH=s.scene.height;
+        EnsureScene(s);
+        if(s.scene.fbo!=before || s.scene.width!=beforeW || s.scene.height!=beforeH)s.sceneHasImage=false;
+    }
 
     EnsureProgram(s);
     EnsureBuffers(s);
@@ -1917,6 +1978,21 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     std::vector<int> clearedTargets;
     bool copiedDepth=false;
     std::uint32_t copiedFeedbackGroup=0;
+    // The previous-frame image is only read by motion-blur/filter and
+    // reflection draws. Its source, the resolved image of the last frame,
+    // survives until the clear below, so copy it only when this frame reads it.
+    if(s.sceneHasImage && s.scene.complete && s.scene.previous.fbo) {
+        bool readsPrevious=false;
+        for(const auto& command:frame.Commands())
+            if(command.sampledPreviousFrame) {readsPrevious=true;break;}
+        if(readsPrevious) {
+            gl.Disable(GL_SCISSOR_TEST);
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.resolved.fbo);
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.previous.fbo);
+            gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
+                0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        }
+    }
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
     InvalidateDrawState(s);
 
@@ -1929,12 +2005,20 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     struct PendingDraw {
         const EcstasyDrawCommand* draw{};
         unsigned int fbo{};
+        std::uint32_t width{},height{};
         std::uint32_t vertexStart{},indexStart{},indexCount{};
         bool lineTopology{};
         EcstasyNativeDraw prep;
     };
+    // Per-draw clocks only run under HP2_GL_DEBUG; a clock read costs about
+    // as much as the cached state work it would measure.
+    const bool profiling=s.debug;
+    const auto profileNow=[profiling]() {
+        return profiling ? std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+    };
+    constexpr std::size_t kBlockDraws=1024;
     std::vector<PendingDraw> pending;
-    pending.reserve(64);
+    pending.reserve(kBlockDraws);
     std::size_t pendingVertices=0,pendingIndices=0;
 
     auto renderPending=[&](PendingDraw& entry) {
@@ -1965,11 +2049,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             !draw.sampledTarget && draw.kind!=EcstasyDrawKind::ScreenFilterPolygon &&
             draw.kind!=EcstasyDrawKind::RenderTargetStrip;
         bool textured=false;
-        const auto textureStart=std::chrono::steady_clock::now();
+        const auto textureStart=profileNow();
         if(!BindDrawImage(s,draw,clamp,textured))return;
-        s.profile.textureMs+=std::chrono::duration<double,std::milli>(
+        if(profiling)s.profile.textureMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-textureStart).count();
-        const auto stateStart=std::chrono::steady_clock::now();
+        const auto stateStart=profileNow();
 
         // Raster state. Viewport and scissor keep the top-left origin used by
         // the shared transform; see the file header.
@@ -2027,17 +2111,17 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ApplyCachedUniform4f(s,p.glyphBounds,u.glyphBounds,glyph);
         // Every mirrored location above has now been issued or verified.
         u.valid=true;
-        s.profile.stateMs+=std::chrono::duration<double,std::milli>(
+        if(profiling)s.profile.stateMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-stateStart).count();
 
-        const auto drawCallStart=std::chrono::steady_clock::now();
+        const auto drawCallStart=profileNow();
         gl.DrawElementsBaseVertex(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
             static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
                 pendingVertices*sizeof(EcstasyNativeVertex)+
                 entry.indexStart*sizeof(std::uint32_t))),
             static_cast<int>(entry.vertexStart));
-        s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
+        if(profiling)s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-drawCallStart).count();
         ++s.profile.stateCalls;
         ++s.profile.draws;
@@ -2051,7 +2135,32 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         // Preparing the batch may have created or resized targets, which
         // rebinds GL objects behind the shadow's back.
         InvalidateDrawState(s);
-        const auto submitStart=std::chrono::steady_clock::now();
+
+        // The draw preparation is a pure function of the frame and the draw
+        // command, so the block is prepared across the worker pool that the
+        // Vulkan path already shares. Output order stays the source order.
+        const auto prepareStart=std::chrono::steady_clock::now();
+        hp2::RunNativeSceneJobs(pending.size(),[&](std::size_t index) {
+            auto& entry=pending[index];
+            entry.prep=EcstasyPrepareNativeDraw(frame,*entry.draw,entry.width,entry.height,
+                s.logicalWidth,s.logicalHeight);
+        },64);
+        std::size_t kept=0;
+        for(auto& entry:pending) {
+            if(!entry.prep.valid)continue;
+            entry.vertexStart=static_cast<std::uint32_t>(pendingVertices);
+            entry.indexStart=static_cast<std::uint32_t>(pendingIndices);
+            entry.indexCount=static_cast<std::uint32_t>(entry.prep.indices.size());
+            entry.lineTopology=entry.prep.lineTopology;
+            pendingVertices+=entry.prep.vertices.size();
+            pendingIndices+=entry.prep.indices.size();
+            if(&pending[kept]!=&entry)pending[kept]=std::move(entry);
+            ++kept;
+        }
+        pending.resize(kept);
+        gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
+        if(pending.empty())return;
+        const auto submitStart=profileNow();
         if(pendingVertices || pendingIndices) {
             const std::size_t vertexBytes=pendingVertices*sizeof(EcstasyNativeVertex);
             const std::size_t indexBytes=pendingIndices*sizeof(std::uint32_t);
@@ -2065,17 +2174,17 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 if(indices)std::memcpy(scratch.data()+vertexBytes+entry.indexStart*sizeof(std::uint32_t),
                     entry.prep.indices.data(),indices);
             }
-            const auto uploadStart=std::chrono::steady_clock::now();
+            const auto uploadStart=profileNow();
             gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
             gl.BufferData(GL_ARRAY_BUFFER,static_cast<long long>(scratch.size()),
                 scratch.data(),GL_STREAM_COPY);
-            s.profile.uploadMs+=std::chrono::duration<double,std::milli>(
+            if(profiling)s.profile.uploadMs+=std::chrono::duration<double,std::milli>(
                 std::chrono::steady_clock::now()-uploadStart).count();
             s.profile.bufferUploads+=1;
             s.profile.uploadBytes+=vertexBytes+indexBytes;
         }
         for(auto& entry:pending)renderPending(entry);
-        s.profile.drawSubmitMs+=std::chrono::duration<double,std::milli>(
+        if(profiling)s.profile.drawSubmitMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-submitStart).count();
         pending.clear();
         pendingVertices=0;
@@ -2095,20 +2204,29 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             // The pass reads the scene as it stands, so everything prepared
             // before it must be drawn first.
             flushPending();
+            GpuMark(s,"draws");
+            const char* const passLabel=draw.kind==EcstasyDrawKind::FogPass ? "fog":
+                draw.kind==EcstasyDrawKind::FocusMaskPass ? "focus":
+                draw.kind==EcstasyDrawKind::DepthOfFieldPass ? "dof":
+                draw.kind==EcstasyDrawKind::BlackAndWhitePass ? "bw":
+                draw.kind==EcstasyDrawKind::DestinationFilterPass ? "filter":"other";
             if((draw.kind==EcstasyDrawKind::FogPass || draw.kind==EcstasyDrawKind::FocusMaskPass) &&
                RenderPalettePass(s,frame,draw,copiedDepth)) {
                 InvalidateDrawState(s);
+                GpuMark(s,passLabel);
                 continue;
             }
             if((draw.kind==EcstasyDrawKind::BlackAndWhitePass ||
                 draw.kind==EcstasyDrawKind::DestinationFilterPass) &&
                RenderFeedbackPass(s,frame,draw,copiedFeedbackGroup)) {
                 InvalidateDrawState(s);
+                GpuMark(s,passLabel);
                 continue;
             }
             if(draw.kind==EcstasyDrawKind::DepthOfFieldPass &&
                RenderDepthOfFieldPass(s,frame,draw,copiedFeedbackGroup)) {
                 InvalidateDrawState(s);
+                GpuMark(s,passLabel);
                 continue;
             }
             const auto index=static_cast<std::size_t>(draw.kind);
@@ -2125,31 +2243,22 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
         if(!fbo || !targetWidth || !targetHeight)continue;
 
-        const auto prepareStart=std::chrono::steady_clock::now();
-        auto prep=EcstasyPrepareNativeDraw(frame,draw,targetWidth,targetHeight,
-            s.logicalWidth,s.logicalHeight);
-        gatherMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepareStart).count();
-        if(!prep.valid)continue;
-
         PendingDraw entry;
         entry.draw=&draw;
         entry.fbo=fbo;
-        entry.vertexStart=static_cast<std::uint32_t>(pendingVertices);
-        entry.indexStart=static_cast<std::uint32_t>(pendingIndices);
-        entry.indexCount=static_cast<std::uint32_t>(prep.indices.size());
-        entry.lineTopology=prep.lineTopology;
-        pendingVertices+=prep.vertices.size();
-        pendingIndices+=prep.indices.size();
-        entry.prep=std::move(prep);
+        entry.width=targetWidth;
+        entry.height=targetHeight;
         pending.push_back(std::move(entry));
-        if(pending.size()>=512)flushPending();
+        if(pending.size()>=kBlockDraws)flushPending();
     }
     flushPending();
+    GpuMark(s,"draws");
     CheckError(s,"scene draws");
 
     // Publish any native source-depth tiles from the completed scene before
     // the depth attachment is retired for presentation.
     PublishDepthTransfers(s,frame);
+    GpuMark(s,"depthPublish");
 
     // Resolve the scene, keep a copy for next frame's feedback effects, then
     // present with the single vertical flip between Vulkan and GL window space.
@@ -2162,15 +2271,14 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.resolved.fbo);
         gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
-    if(s.scene.previous.fbo) {
-        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.resolved.fbo);
-        gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.previous.fbo);
-        gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
-    }
+    s.sceneHasImage=true;
+    GpuMark(s,"resolve");
     unsigned int presentSource=s.scene.resolved.fbo;
     unsigned int finalSource=s.scene.resolved.colorTexture;
     if(RenderSmaa(s)) {presentSource=s.scene.smaaOutput.fbo;finalSource=s.scene.smaaOutput.colorTexture;}
+    GpuMark(s,"smaa");
     if(RenderFinalImagePass(s,finalSource))presentSource=s.scene.feedback.fbo;
+    GpuMark(s,"final");
     gl.BindFramebuffer(GL_READ_FRAMEBUFFER,presentSource);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     gl.ColorMask(1,1,1,1);
@@ -2178,6 +2286,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     gl.Clear(GL_COLOR_BUFFER_BIT);
     gl.BlitFramebuffer(0,0,w,h,0,h,w,0,GL_COLOR_BUFFER_BIT,s.sharpScaling ? GL_NEAREST:GL_LINEAR);
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
+    GpuMark(s,"presentBlit");
     CheckError(s,"present");
 
     if(gpuTimerRunning)gl.EndQuery(GL_TIME_ELAPSED);
@@ -2227,6 +2336,13 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames);
+            if(s.marks.windowFrames) {
+                std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
+                for(const auto& [label,total]:s.marks.window)
+                    std::fprintf(stderr," %s=%.2f",label.c_str(),total/static_cast<double>(s.marks.windowFrames));
+                std::fprintf(stderr,"\n");
+                s.marks.window.clear();s.marks.windowFrames=0;
+            }
             s.profileWindow=Storage::GlProfileWindow{};
         }
     }
