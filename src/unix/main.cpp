@@ -189,9 +189,11 @@ public:
             SDL_RaiseWindow(window_);
         };
 
+        bool triedVulkan=false;
         try {
 #ifdef HP2_ENABLE_VULKAN
             if(wantVulkan) {
+                triedVulkan=true;
                 setupAndCreateGraphics(true);
             } else
 #endif
@@ -207,13 +209,18 @@ public:
         } catch(...) {
 #ifdef HP2_ENABLE_VULKAN
 #ifdef HP2_ENABLE_OPENGL
-            // Auto mode only: Vulkan device creation failed, recreate the
-            // window with OpenGL flags and retry. A forced Vulkan request
-            // propagates the error instead.
-            if(!vulkanForced && graphicsIsVulkan_ && window_) {
-                SDL_DestroyWindow(window_);window_=nullptr;
-                graphics_.reset();glContext_=nullptr;
-                setupAndCreateGraphics(false);
+            // Auto mode only: Vulkan failed (no loader, no usable device),
+            // so recreate the window with OpenGL flags and retry. A forced
+            // Vulkan request propagates the error instead.
+            if(!vulkanForced && triedVulkan) {
+                graphics_.reset();
+                if(window_) {SDL_DestroyWindow(window_);window_=nullptr;}
+                glContext_=nullptr;
+                try {
+                    setupAndCreateGraphics(false);
+                } catch(...) {
+                    Close();throw;
+                }
             } else
 #endif
 #endif
