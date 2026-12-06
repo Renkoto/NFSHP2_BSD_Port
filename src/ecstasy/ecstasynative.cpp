@@ -252,6 +252,10 @@ EcstasyNativeDraw EcstasyPrepareNativeDraw(const EcstasyFrame& frame,
         // authored full-alpha flag (or target 14) disables it.
         const bool fullAlpha=(wire[0x4f]!=0) || draw.texture->drawFlag4Enabled;
         out.alphaTest=fullAlpha || draw.target->id==14 ? 0:2;
+        // Source context bit1 is descriptor50 gated by the captured Z-write
+        // state, not by depth sorting (Vulkan line 11183). Without it shadow
+        // and overlay strips write depth and hide later geometry.
+        out.depthWrite=draw.zWriteEnabled && wire[0x50]!=0;
     }
 
     // Vertex transform (Vulkan position lambda, lines 11260-11307).

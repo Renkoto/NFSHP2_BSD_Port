@@ -19,6 +19,9 @@
 #ifdef HP2_ENABLE_OPENGL
 
 #include "ecstasogl_shaders.hpp"
+#include "ecstasogl_smaa.hpp"
+#include "third_party/smaa/AreaTex.h"
+#include "third_party/smaa/SearchTex.h"
 #include "ecstasynative.hpp"
 #include <GL/glcorearb.h>
 #include <algorithm>
@@ -28,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -231,6 +235,7 @@ struct GlScene {
     GlColorTarget previous;      // last frame, sampled by feedback effects
     GlColorTarget feedback;      // current-frame copy for B&W/destination filter
     GlColorTarget focusBlur;     // half-resolution accumulated depth-of-field taps
+    GlColorTarget smaaEdges,smaaWeights,smaaOutput; // SMAA passes (SmaaHigh/SmaaUltra)
     int samples{};
     std::uint32_t width{},height{};
     bool complete{};
@@ -280,6 +285,12 @@ struct EcstasyOpenGLDevice::Storage {
     GlProgram program{};
     unsigned int linearSampler{};   // render-target sampling
     GlTexture white{};
+    struct SmaaState {
+        unsigned int program[3]{};
+        int rt[3]{},threshold[3]{},steps[3]{},diag[3]{},corner[3]{};
+        unsigned int area{},search{},emptyVao{};
+        bool failed{};
+    } smaa{};
     unsigned int paletteTexture{};  // 256x1 RGBA32F fog/focus palette
 
     std::unordered_map<GlTextureKey,GlTexture,GlTextureKeyHash> textures{};
@@ -646,7 +657,16 @@ GlColorTarget& OffscreenTarget(Storage& s,int id,std::uint32_t width,std::uint32
             static_cast<std::uint32_t>(std::max(maximum,256)));
         width=mirror.rasterWidth;height=mirror.rasterHeight;
     }
-    if(!target.fbo || target.width!=width || target.height!=height)CreateColorTarget(s,target,width,height,true);
+    if(!target.fbo || target.width!=width || target.height!=height) {
+        CreateColorTarget(s,target,width,height,true);
+        if(id==14) {
+            // The mapped environment target samples with opaque alpha (PAL1086E8;
+            // Vulkan's reflectionSampleView swizzles A to ONE).
+            s.gl.BindTexture(GL_TEXTURE_2D,target.colorTexture);
+            s.gl.TexParameteri(GL_TEXTURE_2D,0x8E45,1); // GL_TEXTURE_SWIZZLE_A = GL_ONE
+            s.gl.BindTexture(GL_TEXTURE_2D,0);
+        }
+    }
     return target;
 }
 
@@ -661,6 +681,9 @@ void DestroyScene(Storage& s)
     if(scene.depthCopyTexture)gl.DeleteTextures(1,&scene.depthCopyTexture);
     DestroyColorTarget(gl,scene.feedback);
     DestroyColorTarget(gl,scene.focusBlur);
+    DestroyColorTarget(gl,scene.smaaEdges);
+    DestroyColorTarget(gl,scene.smaaWeights);
+    DestroyColorTarget(gl,scene.smaaOutput);
     DestroyColorTarget(gl,scene.resolved);
     DestroyColorTarget(gl,scene.previous);
     scene=GlScene{};
@@ -1197,10 +1220,130 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     return true;
 }
 
+// SMAA (SmaaHigh/SmaaUltra): luma edges, blending weights, neighbourhood blend
+// over the resolved scene into scene.smaaOutput. The scene is stored in Vulkan
+// orientation (row 0 = top), the same data order the shared SMAA tables and
+// texture coordinates assume, so the Vulkan shader math applies unchanged.
+bool BuildSmaa(Storage& s)
+{
+    auto& m=s.smaa;
+    if(m.program[0])return true;
+    if(m.failed)return false;
+    GLProcs& gl=s.gl;
+    const char* const vertex[3]{opengl::smaaEdgeVsMain,opengl::smaaWeightVsMain,opengl::smaaBlendVsMain};
+    const char* const fragment[3]{opengl::smaaEdgeFsMain,opengl::smaaWeightFsMain,opengl::smaaBlendFsMain};
+    const bool needsVs[3]{true,true,true};
+    (void)needsVs;
+    for(int i=0;i<3;++i) {
+        // The library exposes only the stage's half of its functions.
+        const std::string vs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_PS 0\n"+opengl::smaaLibrary+vertex[i];
+        const std::string fs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_VS 0\n"+opengl::smaaLibrary+fragment[i];
+        const auto v=CompileStage(gl,GL_VERTEX_SHADER,vs.c_str());
+        const auto f=CompileStage(gl,GL_FRAGMENT_SHADER,fs.c_str());
+        bool ok=v && f;
+        unsigned int id=0;
+        if(ok) {
+            id=gl.CreateProgram();
+            gl.AttachShader(id,v);gl.AttachShader(id,f);gl.LinkProgram(id);
+            int linked=0;gl.GetProgramiv(id,GL_LINK_STATUS,&linked);
+            if(!linked) {
+                char log[2048]{};int length=0;
+                gl.GetProgramInfoLog(id,sizeof(log)-1,&length,log);
+                std::fprintf(stderr,"[OpenGL] SMAA link error: %.*s\n",length,log);
+                gl.DeleteProgram(id);id=0;ok=false;
+            }
+        }
+        if(v)gl.DeleteShader(v);
+        if(f)gl.DeleteShader(f);
+        if(!ok) {
+            for(auto& program:m.program) {if(program)gl.DeleteProgram(program);program=0;}
+            m.failed=true;
+            std::fprintf(stderr,"[OpenGL] SMAA unavailable, antialiasing disabled\n");
+            return false;
+        }
+        m.program[i]=id;
+        m.rt[i]=gl.GetUniformLocation(id,"u_rt");m.threshold[i]=gl.GetUniformLocation(id,"u_threshold");
+        m.steps[i]=gl.GetUniformLocation(id,"u_steps");m.diag[i]=gl.GetUniformLocation(id,"u_diag");
+        m.corner[i]=gl.GetUniformLocation(id,"u_corner");
+        gl.UseProgram(id);
+        const char* const names[]{"u_scene","u_edges","u_area","u_search","u_weights"};
+        for(const char* name:names) {
+            const int location=gl.GetUniformLocation(id,name);
+            if(location<0)continue;
+            const std::string label=name;
+            gl.Uniform1i(location,label=="u_area" ? 1:label=="u_search" ? 2:label=="u_weights" ? 1:0);
+        }
+    }
+    const auto upload=[&](unsigned int& texture,int width,int height,unsigned int internal,unsigned int format,const void* data) {
+        gl.GenTextures(1,&texture);
+        gl.BindTexture(GL_TEXTURE_2D,texture);
+        gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
+        gl.TexImage2D(GL_TEXTURE_2D,0,internal,width,height,0,format,GL_UNSIGNED_BYTE,data);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,0);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    };
+    static_assert(sizeof(areaTexBytes)==AREATEX_SIZE && sizeof(searchTexBytes)==SEARCHTEX_SIZE,"SMAA lookup sizes");
+    upload(m.area,AREATEX_WIDTH,AREATEX_HEIGHT,GL_RG8,GL_RG,areaTexBytes);
+    upload(m.search,SEARCHTEX_WIDTH,SEARCHTEX_HEIGHT,GL_R8,GL_RED,searchTexBytes);
+    gl.BindTexture(GL_TEXTURE_2D,0);
+    gl.GenVertexArrays(1,&m.emptyVao);
+    return true;
+}
+
+bool RenderSmaa(Storage& s)
+{
+    if(s.antialiasing!=EcstasyAntialiasing::SmaaHigh && s.antialiasing!=EcstasyAntialiasing::SmaaUltra)return false;
+    if(!s.scene.complete || !s.scene.resolved.complete || !BuildSmaa(s))return false;
+    GLProcs& gl=s.gl;
+    auto& scene=s.scene;
+    for(auto* target:{&scene.smaaEdges,&scene.smaaWeights,&scene.smaaOutput}) {
+        if(!target->fbo)CreateColorTarget(s,*target,s.width,s.height,false);
+        if(!target->complete)return false;
+    }
+    auto& m=s.smaa;
+    const bool ultra=s.antialiasing==EcstasyAntialiasing::SmaaUltra;
+    gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
+    gl.Disable(GL_SCISSOR_TEST);gl.Disable(GL_DEPTH_TEST);gl.Disable(GL_BLEND);
+    gl.DepthMask(0);gl.ColorMask(1,1,1,1);
+    gl.BindVertexArray(m.emptyVao);
+    const auto bind=[&](unsigned int unit,unsigned int texture) {
+        gl.ActiveTexture(GL_TEXTURE0+unit);
+        gl.BindTexture(GL_TEXTURE_2D,texture);
+        gl.BindSampler(unit,s.linearSampler);
+    };
+    const unsigned int outputs[3]{scene.smaaEdges.fbo,scene.smaaWeights.fbo,scene.smaaOutput.fbo};
+    for(int i=0;i<3;++i) {
+        gl.BindFramebuffer(GL_FRAMEBUFFER,outputs[i]);
+        if(i<2) {gl.ClearColor(0.0f,0.0f,0.0f,0.0f);gl.Clear(GL_COLOR_BUFFER_BIT);}
+        gl.UseProgram(m.program[i]);
+        gl.Uniform4f(m.rt[i],1.0f/static_cast<float>(s.width),1.0f/static_cast<float>(s.height),
+            static_cast<float>(s.width),static_cast<float>(s.height));
+        gl.Uniform1f(m.threshold[i],ultra ? 0.05f:0.1f);
+        gl.Uniform1i(m.steps[i],ultra ? 32:16);
+        gl.Uniform1i(m.diag[i],ultra ? 16:8);
+        gl.Uniform1i(m.corner[i],25);
+        if(i==0)bind(0,scene.resolved.colorTexture);
+        else if(i==1) {bind(0,scene.smaaEdges.colorTexture);bind(1,m.area);bind(2,m.search);}
+        else {bind(0,scene.resolved.colorTexture);bind(1,scene.smaaWeights.colorTexture);}
+        gl.DrawArrays(GL_TRIANGLES,0,3);
+        ++s.statistics.drawBatches;
+    }
+    gl.DepthMask(1);
+    gl.BindVertexArray(s.vao);
+    gl.UseProgram(s.program.id);
+    for(unsigned int unit=1;unit<3;++unit) {gl.ActiveTexture(GL_TEXTURE0+unit);gl.BindSampler(unit,0);}
+    gl.ActiveTexture(GL_TEXTURE0);
+    return true;
+}
+
 // PC final-image pass: FXAA and brightness/contrast/gamma (texture functions
 // 4 and 11). Reads the resolved scene and writes the feedback target so the
 // previous-frame history and readback keep the uncorrected image.
-bool RenderFinalImagePass(Storage& s)
+bool RenderFinalImagePass(Storage& s,unsigned int sourceTexture)
 {
     const auto& picture=hp2::nativeRenderSettings();
     const bool fxaa=s.antialiasing==EcstasyAntialiasing::Fxaa;
@@ -1218,7 +1361,7 @@ bool RenderFinalImagePass(Storage& s)
     gl.ColorMask(1,1,1,1);
     for(unsigned int unit=0;unit<3;++unit) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
-        gl.BindTexture(GL_TEXTURE_2D,s.scene.resolved.colorTexture);
+        gl.BindTexture(GL_TEXTURE_2D,sourceTexture);
         gl.BindSampler(unit,s.linearSampler);
     }
     gl.UseProgram(p.id);
@@ -1479,6 +1622,10 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
+    for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
+    if(s.smaa.area)gl.DeleteTextures(1,&s.smaa.area);
+    if(s.smaa.search)gl.DeleteTextures(1,&s.smaa.search);
+    if(s.smaa.emptyVao)gl.DeleteVertexArrays(1,&s.smaa.emptyVao);
     if(s.vbo)gl.DeleteBuffers(1,&s.vbo);
     if(s.ibo)gl.DeleteBuffers(1,&s.ibo);
     if(s.vao)gl.DeleteVertexArrays(1,&s.vao);
@@ -1691,7 +1838,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         gl.BlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
     unsigned int presentSource=s.scene.resolved.fbo;
-    if(RenderFinalImagePass(s))presentSource=s.scene.feedback.fbo;
+    unsigned int finalSource=s.scene.resolved.colorTexture;
+    if(RenderSmaa(s)) {presentSource=s.scene.smaaOutput.fbo;finalSource=s.scene.smaaOutput.colorTexture;}
+    if(RenderFinalImagePass(s,finalSource))presentSource=s.scene.feedback.fbo;
     gl.BindFramebuffer(GL_READ_FRAMEBUFFER,presentSource);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     gl.ColorMask(1,1,1,1);
