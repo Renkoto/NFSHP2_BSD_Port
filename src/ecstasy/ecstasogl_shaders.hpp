@@ -167,7 +167,9 @@ void main() {
     else
 #endif
 #if !defined(SCENE_ONLY) || defined(MIN_GRAD)
-    if (u_minification == -2) sampleColor = textureGrad(u_image, uv, dFdx(uv), dFdy(uv));
+    // Implicit derivatives of uv are exactly dFdx/dFdy(uv); the plain fetch
+    // avoids the slower explicit-gradient (TXD) path.
+    if (u_minification == -2) sampleColor = texture(u_image, uv);
     else
 #endif
 #if !defined(SCENE_ONLY) || defined(MIN_LOD)
