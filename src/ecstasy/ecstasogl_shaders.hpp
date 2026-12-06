@@ -49,8 +49,6 @@ uniform float u_filterScale;
 uniform vec4 u_glyphBounds;
 uniform int u_showcaseBlend;
 uniform int u_linearColor;
-uniform float u_qThreshold;
-uniform float u_lodSign;
 
 in vec3 uvq;
 in vec4 color;
@@ -140,21 +138,12 @@ void main() {
     // Common world draw: no linear colour, Q-scale, glyph bounds, top-left
     // clamp or showcase blend, so none of that is compiled or interpolated.
     vec4 tint = color;
-    float q = uvq.z;
-#ifdef MIN_FLAT
-    float lod = (abs(q) - u_qThreshold) * u_lodSign >= 0.0 ? 0.0 : 1.0;
-#else
-    float lod = -log2(abs(q)) * u_lodScale + u_lodK;
-#endif
+    float lod = -log2(abs(uvq.z)) * u_lodScale + u_lodK;
     vec2 uv = uvq.xy / uvq.z;
 #else
     vec4 tint = u_linearColor != 0 ? colorLinear : color;
     float q = u_qScale == 0.0 ? uvq.z : gl_FragCoord.w * u_qScale;
-#ifdef MIN_FLAT
-    float lod = (abs(q) - u_qThreshold) * u_lodSign >= 0.0 ? 0.0 : 1.0;
-#else
     float lod = -log2(abs(q)) * u_lodScale + u_lodK;
-#endif
     vec2 uv = uvq.xy / uvq.z;
     if (u_glyphBounds.z > 0.0) {
         uv = clamp(uv, u_glyphBounds.xy, u_glyphBounds.zw);
@@ -182,14 +171,8 @@ void main() {
     else
 #endif
 #if !defined(SCENE_ONLY) || defined(MIN_LOD)
-#ifdef MIN_FLAT
-    // Authored selectors 0/1 sample level 0 whichever filter applies;
-    // lod only decides magnification vs minification (see u_qThreshold).
-    sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) : textureLod(u_image, uv, 0.0);
-#else
     sampleColor = lod <= 0.0 ? textureLod(u_magnified, uv, 0.0) :
         textureLod(u_image, uv, u_minification < 2 ? 0.0 : lod);
-#endif
 #else
     ;
 #endif

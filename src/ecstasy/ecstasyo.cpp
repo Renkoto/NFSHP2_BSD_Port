@@ -251,7 +251,7 @@ struct GlProgram {
     int image{-1},magnified{-1},ui{-1},depthTexture{-1},palette{-1};
     int textureFunction{-1},alphaTest{-1},minification{-1},texturing{-1},clampTopLeft{-1};
     int lodScale{-1},lodK{-1},qScale{-1},filterScale{-1},glyphBounds{-1};
-    int showcaseBlend{-1},linearColor{-1},qThreshold{-1},lodSign{-1};
+    int showcaseBlend{-1},linearColor{-1};
     bool valid{};
 };
 
@@ -347,14 +347,14 @@ struct EcstasyOpenGLDevice::Storage {
         bool valid{};
         int textureFunction{},alphaTest{},minification{},texturing{};
         int showcaseBlend{},linearColor{},clampTopLeft{};
-        float lodScale{},lodK{},qScale{},qThreshold{},lodSign{};
+        float lodScale{},lodK{},qScale{};
         float glyphBounds[4]{};
     };
     GlUniformCache uniformCache{};
     // Scene fragment-shader variants (texture/alpha-test/minification class);
     // each has its own locations and uniform shadow. The uber program above
     // keeps serving post-process functions.
-    static constexpr int kSceneVariants=20;
+    static constexpr int kSceneVariants=16;
     GlProgram sceneProgram[kSceneVariants]{};
     GlUniformCache sceneCache[kSceneVariants]{};
     unsigned int activeProgram{};
@@ -679,7 +679,6 @@ bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
     p.glyphBounds=gl.GetUniformLocation(id,"u_glyphBounds");
     p.showcaseBlend=gl.GetUniformLocation(id,"u_showcaseBlend");
     p.linearColor=gl.GetUniformLocation(id,"u_linearColor");
-    p.qThreshold=gl.GetUniformLocation(id,"u_qThreshold");p.lodSign=gl.GetUniformLocation(id,"u_lodSign");
     p.valid=true;
     // Unused samplers are optimised out of the variants (location -1 is ignored).
     gl.Uniform1i(p.image,0);gl.Uniform1i(p.magnified,1);gl.Uniform1i(p.ui,2);
@@ -696,11 +695,10 @@ int SceneVariantIndex(bool textured,bool alphaTest,int minification,bool special
     int base;
     if(!textured)base=alphaTest ? 1:0;
     else {
-        // 0 authored mip LOD, 1 PC UI, 2 hardware LOD, 3 level 0 only
-        const int klass=minification==-1 ? 1:minification==-2 ? 2:minification<2 ? 3:0;
-        base=2+(alphaTest ? 4:0)+klass;
+        const int klass=minification==-1 ? 1:minification==-2 ? 2:0;
+        base=2+(alphaTest ? 3:0)+klass;
     }
-    return base+(special ? 10:0);
+    return base+(special ? 8:0);
 }
 
 void EnsureProgram(Storage& s)
@@ -711,15 +709,15 @@ void EnsureProgram(Storage& s)
     // Scene variants are an optimisation: any failure falls back to the uber
     // program for that draw.
     for(int i=0;i<Storage::kSceneVariants;++i) {
-        const int base=i%10;
-        const bool special=i>=10;
+        const int base=i%8;
+        const bool special=i>=8;
         const bool textured=base>=2;
-        const bool alpha=textured ? (base-2)>=4 : (base&1)!=0;
-        const int klass=textured ? (base-2)%4 : 0;
+        const bool alpha=textured ? (base-2)>=3 : (base&1)!=0;
+        const int klass=textured ? (base-2)%3 : 0;
         std::string defines="#define SCENE_ONLY 1\n";
         if(!special)defines+="#define SCENE_PLAIN 1\n";
         if(!textured)defines+="#define NO_TEXTURE 1\n";
-        else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":klass==3 ? "#define MIN_LOD 1\n#define MIN_FLAT 1\n":"#define MIN_LOD 1\n";
+        else defines+=klass==1 ? "#define MIN_UI 1\n":klass==2 ? "#define MIN_GRAD 1\n":"#define MIN_LOD 1\n";
         if(alpha)defines+="#define ALPHA_TEST 1\n";
         if(s.probe&16u)defines+="#define PROBE_CONSTUV 1\n";
         if(s.probe&32u)defines+="#define PROBE_MATHONLY 1\n";
@@ -2219,16 +2217,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ApplyCachedUniform1i(s,u,p.clampTopLeft,u.clampTopLeft,clamp ? 1:0);
         ApplyCachedUniform1f(s,u,p.lodScale,u.lodScale,prep.lodScale);
         ApplyCachedUniform1f(s,u,p.lodK,u.lodK,prep.lodK);
-        {
-            // lod<=0 <=> |q| past 2^(K/S): the level-0 variants compare instead of log2.
-            float threshold=0.0f,sign=1.0f;
-            if(prep.lodScale!=0.0f) {
-                threshold=std::exp2(prep.lodK/prep.lodScale);
-                sign=prep.lodScale>0.0f ? 1.0f:-1.0f;
-            } else if(prep.lodK>0.0f)threshold=3.0e38f;
-            ApplyCachedUniform1f(s,u,p.qThreshold,u.qThreshold,threshold);
-            ApplyCachedUniform1f(s,u,p.lodSign,u.lodSign,sign);
-        }
         ApplyCachedUniform1f(s,u,p.qScale,u.qScale,
             draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale);
         const float glyph[4]={
