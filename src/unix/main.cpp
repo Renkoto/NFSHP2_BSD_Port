@@ -364,8 +364,12 @@ public:
             pcSettings_=requested;
             if(rebuild)graphics_.reset();
             if(display)ApplyDisplaySettings(requested.width,requested.height,requested.fullscreen,requested.vsync);
-            if(rebuild)graphics_=CreateGraphics(requested);
-            else if(resize)ResizeRenderTargets();
+            if(rebuild) {
+                // A new device starts without the render extent and logical canvas.
+                graphics_=CreateGraphics(requested);
+                graphics_->ConfigurePresentation(requested.vsync);
+                ResizeRenderTargets();
+            } else if(resize)ResizeRenderTargets();
             input_->SetSettings(requested.input);
             presentationLimit_.SetLimit(requested.frameLimit);
             graphics_->SetSharpScaling(requested.sharpScaling);
