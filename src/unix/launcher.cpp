@@ -4,6 +4,8 @@
 
 #include "src/unix/launcher.hpp"
 
+#include "src/unix/profile.hpp"
+
 #include "indep/inc/Ecstasy.hpp"
 
 #include <SDL.h>
@@ -37,7 +39,7 @@ constexpr Rgb kWindow{240,240,240},kPanel{250,250,250},kField{255,255,255},kBord
 constexpr int kWidth=800,kHeight=560;
 constexpr int kRowHeight=22,kPopupRows=10;
 
-enum class Kind {Label,Check,Combo,Edit,Button,Path};
+enum class Kind {Label,Check,Radio,Combo,Edit,Button,Path};
 
 enum Id:int {
     Monitor=100,Renderer,Adapter,Resolution,Fullscreen,SkipMovies,
@@ -45,6 +47,7 @@ enum Id:int {
     RenderScale,AspectRatio,Scaling,Detail,Reflections,Brightness,Contrast,Gamma,
     Debug,Unlock,RacerNitro,TrafficVehicles,DisableCatchUp,CockpitView,
     RestoreCutTraffic,RandomNfsOpponents,StrongerOpponents,RestoredCarContent,OpenProfile,
+    ProfileDefault,ProfilePortable,ProfilePath,
     Status,Save,Defaults,Cancel,Play
 };
 
@@ -117,8 +120,9 @@ std::string PercentEncode(const std::string& text)
 
 class Launcher final {
 public:
-    Launcher(NativePcSettings& settings,const NativeProcessLaunch& launch,fs::path file)
-        :settings_(settings),draft_(settings),launch_(launch),file_(std::move(file)) {}
+    Launcher(NativePcSettings& settings,NativeProcessLaunch& launch,fs::path file)
+        :settings_(settings),draft_(settings),launch_(launch),file_(std::move(file)),
+        executableDirectory_(nativeExecutablePath().parent_path()) {}
     ~Launcher() {Close();}
     Launcher(const Launcher&)=delete;
     Launcher& operator=(const Launcher&)=delete;
@@ -265,6 +269,7 @@ private:
     }
     void Check(int page,int id,int x,int y,int width,const std::string& text) {Add(Kind::Check,id,page,x,y,width,24,text);}
     void Field(int page,int id,int x,int y,int width) {Add(Kind::Edit,id,page,x,y,width,25);}
+    void Radio(int page,int id,int x,int y,int width,const std::string& text) {Add(Kind::Radio,id,page,x,y,width,24,text);}
     void PushButton(int page,int id,int x,int y,int width,const std::string& text)
     {
         Add(Kind::Button,id,page,x,y,width,28,text);
@@ -317,9 +322,11 @@ private:
         Check(2,CockpitView,400,243,348,"Cockpit view for supported cars");
         Check(2,StrongerOpponents,40,283,342,"More challenging opponents");
         Check(2,RestoredCarContent,400,283,348,"Restored cars and paints (player / AI)");
-        Label(2,40,329,565,"Saves and settings");
-        Add(Kind::Path,0,2,40,354,560,24,launch_.profileDirectory.string());
-        PushButton(2,OpenProfile,616,349,132,"Open folder");
+        Label(2,40,316,565,"Saves and settings");
+        Radio(2,ProfileDefault,40,342,342,"Default (user data directory)");
+        Radio(2,ProfilePortable,400,342,348,"Portable (beside the game)");
+        Add(Kind::Path,ProfilePath,2,40,382,560,24,launch_.profileDirectory.string());
+        PushButton(2,OpenProfile,616,377,132,"Open folder");
         // Footer
         Add(Kind::Label,Status,-1,24,489,748,30);
         PushButton(-1,Defaults,22,522,139,"Defaults");
@@ -486,6 +493,11 @@ private:
         SetCheck(DisableCatchUp,draft_.gameplay.disableCatchUp);SetCheck(CockpitView,draft_.gameplay.cockpitView);
         SetCheck(RestoreCutTraffic,draft_.gameplay.restoreCutTraffic);
         SetCheck(RandomNfsOpponents,draft_.gameplay.randomNfsEditionOpponents);
+        std::error_code error;
+        portable_=fs::weakly_canonical(launch_.profileDirectory,error)==
+            fs::weakly_canonical(executableDirectory_/"Saves",error);
+        SetCheck(ProfileDefault,!portable_);SetCheck(ProfilePortable,portable_);
+        C(ProfileDefault).enabled=C(ProfilePortable).enabled=!launch_.profileSpecified;
         UpdateEnabled();
     }
     void UpdateEnabled()
@@ -597,6 +609,14 @@ private:
             case Save:
             case Play: {
                 const auto chosen=ReadControls();
+                const bool wantPortable=C(ProfilePortable).checked;
+                if(!launch_.profileSpecified && wantPortable!=portable_) {
+                    const auto target=SelectProfile(executableDirectory_,wantPortable,launch_.profileDirectory);
+                    launch_.profileDirectory=target;
+                    if(!launch_.configurationSpecified)launch_.configuration=target/NativeTrackOverrideFilename;
+                    file_=target/NativeSettingsFilename;portable_=wantPortable;
+                    C(ProfilePath).text=target.string();
+                }
                 saveNativePcSettings(file_,chosen);settings_=chosen;draft_=chosen;
                 SetStatus("Settings saved.");
                 if(control.id==Play) {startGame_=!launch_.configureOnly;done_=true;}
@@ -607,6 +627,17 @@ private:
         } catch(const std::exception& error) {
             SetStatus(error.what(),true);
         }
+        dirty_=true;
+    }
+    // The two profile locations are mutually exclusive.
+    void Choose(Control& control)
+    {
+        if(!control.enabled)return;
+        const bool portable=control.id==ProfilePortable;
+        C(ProfileDefault).checked=!portable;C(ProfilePortable).checked=portable;
+        focus_=static_cast<int>(&control-controls_.data());
+        const auto target=portable?executableDirectory_/"Saves":UserDataDirectory();
+        C(ProfilePath).text=target.empty()?std::string("(unavailable)"):target.string();
         dirty_=true;
     }
     void Changed(int id)
@@ -732,6 +763,7 @@ private:
             focus_=static_cast<int>(i);caretOn_=true;dirty_=true;
             switch(control.kind) {
             case Kind::Check:control.checked=!control.checked;break;
+            case Kind::Radio:Choose(control);break;
             case Kind::Button:Activate(control);break;
             case Kind::Combo:
                 if(!control.editable || x>=control.box.x+control.box.w-22)OpenPopup(static_cast<int>(i));
@@ -804,6 +836,9 @@ private:
             if(focused->selected!=before) {Changed(focused->id);return;}
         } else if(focused && focused->kind==Kind::Check && key.sym==SDLK_SPACE) {
             focused->checked=!focused->checked;return;
+        } else if(focused && focused->kind==Kind::Radio &&
+            (key.sym==SDLK_SPACE || key.sym==SDLK_LEFT || key.sym==SDLK_RIGHT || key.sym==SDLK_UP || key.sym==SDLK_DOWN)) {
+            Choose(key.sym==SDLK_SPACE?*focused:C(focused->id==ProfileDefault?ProfilePortable:ProfileDefault));return;
         } else if(focused && focused->kind==Kind::Button && (key.sym==SDLK_SPACE || key.sym==SDLK_RETURN || key.sym==SDLK_KP_ENTER)) {
             Activate(*focused);return;
         }
@@ -871,6 +906,25 @@ private:
             if(focused) {const SDL_Rect ring{box.x+20,box.y+1,std::min(box.w-20,TextWidth(control.text)+8),box.h-2};Frame(ring,kAccent);}
             break;
         }
+        case Kind::Radio: {
+            const int cx=box.x+8,cy=box.y+12;
+            Color(control.enabled?kField:kWindow);
+            for(int dy=-8;dy<=8;++dy)for(int dx=-8;dx<=8;++dx)
+                if(dx*dx+dy*dy<=64)SDL_RenderDrawPoint(renderer_,cx+dx,cy+dy);
+            Color(hot?kAccent:kBorder);
+            for(int dy=-8;dy<=8;++dy)for(int dx=-8;dx<=8;++dx) {
+                const int d=dx*dx+dy*dy;
+                if(d<=64 && d>=42)SDL_RenderDrawPoint(renderer_,cx+dx,cy+dy);
+            }
+            if(control.checked) {
+                Color(ink);
+                for(int dy=-4;dy<=4;++dy)for(int dx=-4;dx<=4;++dx)
+                    if(dx*dx+dy*dy<=16)SDL_RenderDrawPoint(renderer_,cx+dx,cy+dy);
+            }
+            DrawText(control.text,box.x+24,box.y,box.h,ink,box.w-24);
+            if(focused) {const SDL_Rect ring{box.x+20,box.y+1,std::min(box.w-20,TextWidth(control.text)+8),box.h-2};Frame(ring,kAccent);}
+            break;
+        }
         case Kind::Combo:
         case Kind::Edit: {
             Fill(box,control.enabled?kField:kWindow);
@@ -925,8 +979,9 @@ private:
 
     NativePcSettings& settings_;
     NativePcSettings draft_;
-    const NativeProcessLaunch& launch_;
-    fs::path file_;
+    NativeProcessLaunch& launch_;
+    fs::path file_,executableDirectory_;
+    bool portable_{};
     SDL_Window* window_{};
     SDL_Renderer* renderer_{};
     TTF_Font* font_{};
@@ -943,7 +998,7 @@ private:
 
 }
 
-std::optional<bool> RunLauncher(NativePcSettings& settings,const NativeProcessLaunch& launch,
+std::optional<bool> RunLauncher(NativePcSettings& settings,NativeProcessLaunch& launch,
     const fs::path& file)
 {
     try {

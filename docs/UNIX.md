@@ -22,15 +22,20 @@ Without either library the build succeeds and audio is silent.
     build/NFSHP2 --data /path/to/extracted/game
     build/NFSHP2 --zzdata /path/to/ZZDATA.BIN
 
-Settings are read from `settings.ini` in the profile directory. It is `Saves`
-beside the binary when that is writable, otherwise `$XDG_DATA_HOME/NFSHP2`
-(`~/.local/share/NFSHP2`). `--profile` overrides it; `--help` lists the options.
+Settings are read from `settings.ini` in the profile directory, which also holds
+saves and logs. By default it is `$XDG_DATA_HOME/NFSHP2` (`~/.local/share/NFSHP2`).
+Portable mode keeps it in `Saves` beside the binary; choose it in the launcher
+(Advanced Settings), which copies the current profile over and creates an
+`NFSHP2.portable` marker beside the executable. Existing installs with
+`Saves/settings.ini` beside the binary stay portable until a settings.ini exists in
+the user data directory. `--profile` overrides both; `--help` lists the options.
 
 A settings launcher opens before the game (display, graphics, gameplay options).
 It needs SDL2_ttf at build time and a TrueType font at run time (DejaVu, Noto
 Sans, Liberation or FreeSans; `HP2_FONT=/path/font.ttf` selects one). `--configure`
-opens it without starting the game, `--no-configurator` skips it. Without
-SDL2_ttf, or when the launcher cannot open, the game starts with the saved settings.
+opens it without starting the game, `--no-configurator` skips it. To build without it (and without the SDL2_ttf dependency) configure with
+`-DHP2_UNIX_LAUNCHER=OFF`. When the launcher cannot open, the game starts with the
+saved settings.
 Alt+Enter toggles fullscreen. A log is written to `NFSHP2_session.log`.
 
 ## Differences from the Windows build

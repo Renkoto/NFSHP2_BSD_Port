@@ -1,6 +1,7 @@
 // SDL2 + Vulkan host for Unix-like systems (FreeBSD first, Linux as a bonus).
 // Audio goes through src/unix/audio.cpp (sndio), input through src/unix/input.cpp.
 #include "audio.hpp"
+#include "profile.hpp"
 #include "input.hpp"
 
 #include "indep/inc/Ecstasy.hpp"
@@ -813,24 +814,10 @@ private:
     WorldAudioResult audioPumpResult_{WORLD_AUDIO_OK};
 };
 
-bool Writable(const fs::path& directory) noexcept
-{
-    std::error_code error;
-    return fs::is_directory(directory,error) && access(directory.c_str(),W_OK)==0;
-}
-
-// Portable installs keep Saves beside the binary. A read-only prefix such as
-// /usr/local/bin falls back to the XDG data directory.
 void ChooseProfileDirectory(NativeProcessLaunch& launch,const fs::path& executable)
 {
     if(launch.profileSpecified)return;
-    const auto beside=executable.parent_path();
-    if(fs::exists(launch.profileDirectory) || Writable(beside))return;
-    fs::path base;
-    if(const char* data=std::getenv("XDG_DATA_HOME");data && *data)base=data;
-    else if(const char* home=std::getenv("HOME");home && *home)base=fs::path(home)/".local"/"share";
-    else return;
-    launch.profileDirectory=base/"NFSHP2";
+    launch.profileDirectory=ChooseProfile(executable.parent_path());
     if(!launch.configurationSpecified)launch.configuration=launch.profileDirectory/NativeTrackOverrideFilename;
 }
 
@@ -839,7 +826,8 @@ void PrintUsage()
     std::puts("Usage: NFSHP2 [options]\n"
         "  --data <directory>       extracted game directory (GLOBAL/...)\n"
         "  --zzdata [ZZDATA.BIN]    original archive; ZDIR.BIN must be beside it\n"
-        "  --profile <directory>    saves, settings.ini and logs\n"
+        "  --profile <directory>    saves, settings.ini and logs (default: ~/.local/share/NFSHP2;\n"
+        "                           portable mode: Saves beside the executable)\n"
         "  --config <file>          track override file\n"
         "  --width <n> --height <n> window size\n"
         "  --fullscreen | --windowed\n"
@@ -885,7 +873,7 @@ int Run(int argc,char** argv)
         WriteSessionEvent("launch.executable",executable.c_str());
         WriteSessionEvent("launch.saves",launch.profileDirectory.c_str());
         migrateNativeLaunchFiles(launch,executable);
-        const auto pcFile=launch.profileDirectory/NativeSettingsFilename;
+        auto pcFile=launch.profileDirectory/NativeSettingsFilename;
         NativePcSettings settings=loadNativePcSettings(pcFile);
         bool launcherShown=false;
 #ifdef HP2_UNIX_LAUNCHER
@@ -894,6 +882,7 @@ int Run(int argc,char** argv)
             if(const auto start=RunLauncher(settings,launch,pcFile)) {
                 if(!*start)return 0;
                 launcherShown=true;
+                pcFile=launch.profileDirectory/NativeSettingsFilename;
             }
         }
 #endif
