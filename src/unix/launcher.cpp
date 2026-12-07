@@ -132,6 +132,11 @@ public:
         Open();
         CreateControls();
         Load();
+        // Show the window only once it has content, so no blank or
+        // half-built window is visible while it is being set up.
+        Render();dirty_=false;
+        SDL_ShowWindow(window_);
+        SDL_RaiseWindow(window_);
         SDL_StartTextInput();
         while(!done_) {
             if(dirty_) {Render();dirty_=false;}
@@ -171,7 +176,7 @@ private:
         zoom=std::max(zoom,0.5);
         window_=SDL_CreateWindow("NFSHP2 - Launcher",SDL_WINDOWPOS_CENTERED_DISPLAY(display),
             SDL_WINDOWPOS_CENTERED_DISPLAY(display),static_cast<int>(kWidth*zoom),static_cast<int>(kHeight*zoom),
-            SDL_WINDOW_SHOWN|SDL_WINDOW_ALLOW_HIGHDPI);
+            SDL_WINDOW_HIDDEN|SDL_WINDOW_ALLOW_HIGHDPI);
         if(!window_)throw std::runtime_error(SDL_GetError());
         renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_SOFTWARE);
         if(!renderer_)throw std::runtime_error(SDL_GetError());
