@@ -601,8 +601,10 @@ private:
                 SetStatus("Original graphics preset selected. Press Save or Play to keep it.");
                 break;
             case OpenProfile: {
-                fs::create_directories(launch_.profileDirectory);
-                const auto url="file://"+PercentEncode(fs::absolute(launch_.profileDirectory).string());
+                // The folder selected by the radios, which may not be saved yet.
+                const fs::path folder=C(ProfilePath).text;
+                fs::create_directories(folder);
+                const auto url="file://"+PercentEncode(fs::absolute(folder).string());
                 if(SDL_OpenURL(url.c_str())!=0)throw std::runtime_error("Could not open the profile folder");
                 break;
             }
