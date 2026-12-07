@@ -833,6 +833,8 @@ private:
                 return;
             }
             if(focused->kind==Kind::Combo && key.sym==SDLK_DOWN && (key.mod&KMOD_ALT)) {OpenPopup(focus_);return;}
+            // Enter confirms the field; it must not start the game.
+            if(key.sym==SDLK_RETURN || key.sym==SDLK_KP_ENTER)return;
         } else if(focused && focused->kind==Kind::Combo) {
             if(key.sym==SDLK_DOWN && (key.mod&KMOD_ALT)) {OpenPopup(focus_);return;}
             const int count=static_cast<int>(focused->items.size());

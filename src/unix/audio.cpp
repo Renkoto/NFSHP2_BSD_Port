@@ -500,9 +500,15 @@ struct AudioDevice::State {
                 {
                     std::lock_guard<std::recursive_mutex> lock(mutex);
                     if(outputFailed)return;
-                    for(auto& voice:voices) {
-                        voice.RefillMovie();
-                        voice.RefillMusic(decoder);
+                    try {
+                        for(auto& voice:voices) {
+                            voice.RefillMovie();
+                            voice.RefillMusic(decoder);
+                        }
+                    } catch(const AudioFailure& failure) {
+                        FailOutput(failure.detail);return;
+                    } catch(const std::exception& failure) {
+                        FailOutput(failure.what());return;
                     }
                     mix.fill(0.0f);
                     for(auto& bus:effects)bus.input.fill(0.0f);

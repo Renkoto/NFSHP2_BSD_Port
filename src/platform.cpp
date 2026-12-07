@@ -1399,7 +1399,9 @@ public:
     bool ReadRenderStatistics(EcstasyVulkanFrameStatistics& result) const noexcept override
     {
         if(!graphics_)return false;
-        result=graphics_->LastFrameStatistics();return true;
+        const auto* base=graphics_->LastFrameStatistics();
+        if(!base)return false;
+        result=*static_cast<const EcstasyVulkanFrameStatistics*>(base);return true;
     }
     WorldAudioResult OpenAudio(bSound& sound) override
     {

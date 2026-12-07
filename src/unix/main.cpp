@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -137,10 +138,14 @@ std::size_t FreeMemory()
     return static_cast<std::size_t>(freePages+inactivePages)*pageSize;
 #elif defined(__linux__)
     std::ifstream meminfo("/proc/meminfo");
-    std::string key;unsigned long long value=0;std::string unit;
-    while(meminfo>>key>>value>>unit)
-        if(key=="MemAvailable:")return static_cast<std::size_t>(std::min<unsigned long long>(value*1024ull,
-            std::numeric_limits<std::size_t>::max()));
+    std::string key;unsigned long long value=0;
+    std::string line;
+    while(std::getline(meminfo,line)) {
+        std::istringstream fields(line);
+        if(fields>>key>>value && key=="MemAvailable:")
+            return static_cast<std::size_t>(std::min<unsigned long long>(value*1024ull,
+                std::numeric_limits<std::size_t>::max()));
+    }
     throw std::runtime_error("MemAvailable is missing from /proc/meminfo");
 #else
     const long pages=sysconf(_SC_PHYS_PAGES),size=sysconf(_SC_PAGESIZE);
@@ -161,16 +166,14 @@ public:
         // Resolve the requested backend. "auto" prefers Vulkan and falls back
         // to OpenGL on device-creation failure. A single-backend build always
         // uses its compiled backend regardless of the request.
-        bool wantVulkan=true;
-#ifdef HP2_ENABLE_OPENGL
-#if !defined(HP2_ENABLE_VULKAN)
+        [[maybe_unused]] bool wantVulkan=true;
+#if defined(HP2_ENABLE_OPENGL) && defined(HP2_ENABLE_VULKAN)
+        if(settings.renderer=="gl")wantVulkan=false;
+#elif defined(HP2_ENABLE_OPENGL)
         wantVulkan=false; // OpenGL-only build
 #endif
-#endif
-        const bool vulkanForced=settings.renderer=="vulkan";
-        if(settings.renderer=="gl") wantVulkan=false;
-        else if(settings.renderer=="vulkan") wantVulkan=true;
-        // "auto": keep wantVulkan as determined above.
+        // "auto" keeps Vulkan first when both are built.
+        [[maybe_unused]] const bool vulkanForced=settings.renderer=="vulkan";
 
         auto setupAndCreateGraphics=[&](bool vulkan) {
 #ifdef HP2_ENABLE_OPENGL
@@ -194,7 +197,7 @@ public:
             SDL_RaiseWindow(window_);
         };
 
-        bool triedVulkan=false;
+        [[maybe_unused]] bool triedVulkan=false;
         try {
 #ifdef HP2_ENABLE_VULKAN
             if(wantVulkan) {
@@ -590,7 +593,9 @@ private:
 #endif
         } else {
 #ifdef HP2_ENABLE_OPENGL
-            // OpenGL backend: create context, then device.
+            // OpenGL backend: create context, then device. A rebuilt device
+            // must not leave the previous context alive.
+            if(glContext_) {DestroyOpenGLContext(glContext_);glContext_=nullptr;}
             void* glContext=CreateOpenGLContext(window_);
             EcstasyOpenGLOptions options;
             options.nativeWindow=window_;
@@ -776,7 +781,9 @@ private:
         // Destroy the device while its OpenGL context is still current;
         // glDelete* calls need a live context.
         graphics_.reset();input_.reset();
+#ifdef HP2_ENABLE_OPENGL
         if(glContext_) {DestroyOpenGLContext(glContext_);glContext_=nullptr;}
+#endif
         if(menuTextInput_)SDL_StopTextInput();
         if(window_) {SDL_DestroyWindow(window_);window_=nullptr;}
         if(sdlReady_) {
@@ -814,7 +821,7 @@ private:
     fs::path pcFile_;
     std::unique_ptr<EcstasyDevice> graphics_;
     bool graphicsIsVulkan_{true};
-    void* glContext_{};
+    [[maybe_unused]] void* glContext_{};
     WorldAudioResult audioPumpResult_{WORLD_AUDIO_OK};
 };
 

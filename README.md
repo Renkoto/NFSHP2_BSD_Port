@@ -19,7 +19,7 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 On FreeBSD:
 
 ```sh
-sudo pkg install cmake pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
+pkg install cmake pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
 ```
 
 ## Build
@@ -108,18 +108,3 @@ Keep the `Saves/` folder beside the executable when updating. The game migrates 
 Wine/Proton uses the existing XAudio2 PCM audio path. The DualSense speaker feature uses the native Windows endpoint. Wine/Proton playback has not been tested with this build.
 
 Third-party notices: [SDL2](third_party/SDL2/LICENSE.txt) · [Vulkan headers](third_party/vulkan/LICENSE.md) · [Vulkan loader](third_party/vulkan/LICENSE-Loader.txt) · [SMAA](third_party/smaa/LICENSE.txt).
-These are alternative launch methods. The game also searches for supported data beside the executable. For extracted resources, preserve the full directory, including `__Unknown`, `__archive` and `NFSHP2_EXTRACTION_MANIFEST.json`. See [the extraction guide](tools/archive/README.md) for `NFSHP2Unpack` usage.
-
-## Settings and controls
-
-The pre-launch configurator provides display settings, texture filtering, MSAA, draw distance, keyboard bindings, controller selection and gamepad bindings. Use `--configure` to open it directly or `--no-configurator` to launch with saved settings.
-
-Default keyboard controls: **W/S** accelerate/brake, **A/D** steer, **Space** handbrake, **C** camera, **Esc** pause, **Enter** confirm and **Backspace** back. Controls can be remapped in the configurator.
-
-## Saves and troubleshooting
-
-Profiles, settings and logs are stored in `Saves/` beside the executable. Keep this folder when updating. For bug reports, include `NFSHP2_log.txt`, any `NFSHP2_error.txt` or crash dump, and the steps to reproduce the issue.
-
-The port is still under development. Wine/Proton audio compatibility is not verified in this base version.
-
-Third-party notices: [SDL2](third_party/SDL2/LICENSE.txt) · [Vulkan headers](third_party/vulkan/LICENSE.md) · [Vulkan loader](third_party/vulkan/LICENSE-Loader.txt).
