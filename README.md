@@ -19,7 +19,7 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 On FreeBSD:
 
 ```sh
-sudo pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openal-soft
+sudo pkg install cmake gmake ninja pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
 ```
 
 ## Build
@@ -35,6 +35,8 @@ To use sndio instead, configure with `-DHP2_AUDIO_OPENAL=OFF -DHP2_AUDIO_SNDIO=O
 
 To build a single backend, pass `-DHP2_ENABLE_VULKAN=OFF` or `-DHP2_ENABLE_OPENGL=OFF`. A single-backend build always uses the backend it contains.
 
+The settings launcher (display, graphics and gameplay options, profile location) is built by default and needs SDL2_ttf plus a TrueType font such as DejaVu or Noto Sans at run time. To build without it, and without the SDL2_ttf dependency, pass `-DHP2_UNIX_LAUNCHER=OFF`; the game then starts directly with the saved settings.
+
 The resulting executable is `build/NFSHP2`.
 
 ## Running
@@ -45,7 +47,9 @@ Copy `build/NFSHP2` to the folder where you extracted the game assets, or point 
 ./build/NFSHP2 --data "/path/to/NFSHP2"
 ```
 
-Settings live in `settings.ini` inside the profile directory.
+The launcher opens before the game. Use `--configure` to open it without starting the game, or `--no-configurator` to skip it.
+
+Settings, saves and logs live in the profile directory: `~/.local/share/NFSHP2` by default, or `Saves` beside the executable in portable mode (selected in the launcher under Advanced Settings). `--profile <directory>` overrides both.
 
 ## Linux
 
