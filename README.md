@@ -19,7 +19,7 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 On FreeBSD:
 
 ```sh
-sudo pkg install cmake gmake ninja pkgconf sdl2 vulkan-loader vulkan-headers openal-soft
+sudo pkg install cmake gmake ninja pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
 ```
 
 ## Build

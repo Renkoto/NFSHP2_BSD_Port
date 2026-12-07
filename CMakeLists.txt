@@ -364,6 +364,9 @@ endif()
 if(UNIX AND NOT APPLE AND (HP2_ENABLE_VULKAN OR HP2_ENABLE_OPENGL))
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    pkg_check_modules(SDL2_TTF IMPORTED_TARGET SDL2_ttf)
+    cmake_dependent_option(HP2_UNIX_LAUNCHER "Build the SDL2 settings launcher (needs SDL2_ttf)" ON
+        "SDL2_TTF_FOUND" OFF)
     find_package(Threads REQUIRED)
     find_library(HP2_OPENAL_LIBRARY NAMES openal OpenAL)
     find_path(HP2_OPENAL_INCLUDE_DIR AL/al.h AL/alc.h)
@@ -377,6 +380,13 @@ if(UNIX AND NOT APPLE AND (HP2_ENABLE_VULKAN OR HP2_ENABLE_OPENGL))
     target_link_libraries(NFSHP2 PRIVATE "$<LINK_GROUP:RESCAN,NFSHP2Engine,NFSHP2Core>"
         PkgConfig::SDL2 Threads::Threads)
     target_compile_options(NFSHP2 PRIVATE -Wall -Wextra)
+    if(HP2_UNIX_LAUNCHER)
+        target_sources(NFSHP2 PRIVATE src/unix/launcher.cpp)
+        target_compile_definitions(NFSHP2 PRIVATE HP2_UNIX_LAUNCHER=1)
+        target_link_libraries(NFSHP2 PRIVATE PkgConfig::SDL2_TTF)
+    else()
+        message(STATUS "SDL2_ttf not found: building without the settings launcher")
+    endif()
     # OpenGL functions are loaded at runtime via SDL_GL_GetProcAddress;
     # we only need the Khronos glcorearb.h declarations (vendored, like Vulkan).
     if(HP2_ENABLE_OPENGL)

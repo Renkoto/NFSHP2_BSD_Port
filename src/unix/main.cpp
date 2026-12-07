@@ -7,6 +7,9 @@
 #include "indep/inc/Flags.hpp"
 #include "indep/inc/Fred.hpp"
 #include "indep/inc/Timer.hpp"
+#ifdef HP2_UNIX_LAUNCHER
+#include "launcher.hpp"
+#endif
 #include "bware/inc/bFile.hpp"
 #include "bware/inc/bWare.hpp"
 
@@ -848,8 +851,8 @@ void PrintUsage()
         "  --show-fps | --hide-fps\n"
         "  --skip-movies | --play-movies\n"
         "  --debug | --no-debug, --unlock-all | --no-unlock-all\n"
-        "  --configure              write settings.ini with defaults and exit\n"
-        "  --no-configurator        accepted for compatibility\n"
+        "  --configure              open the launcher, then exit without starting the game\n"
+        "  --no-configurator        start the game without showing the launcher\n"
         "Settings live in settings.ini inside the profile directory.");
 }
 
@@ -884,9 +887,19 @@ int Run(int argc,char** argv)
         migrateNativeLaunchFiles(launch,executable);
         const auto pcFile=launch.profileDirectory/NativeSettingsFilename;
         NativePcSettings settings=loadNativePcSettings(pcFile);
+        bool launcherShown=false;
+#ifdef HP2_UNIX_LAUNCHER
+        if(!launch.skipConfigurator) {
+            if(settings.antialiasing==NativeAntialiasing::Fxaa)settings.antialiasing=NativeAntialiasing::Off;
+            if(const auto start=RunLauncher(settings,launch,pcFile)) {
+                if(!*start)return 0;
+                launcherShown=true;
+            }
+        }
+#endif
         applyNativeProcessOverrides(settings,launch);
         if(settings.antialiasing==NativeAntialiasing::Fxaa)settings.antialiasing=NativeAntialiasing::Off;
-        if(launch.configureOnly) {
+        if(launch.configureOnly && !launcherShown) {
             if(!fs::exists(pcFile))saveNativePcSettings(pcFile,settings);
             std::printf("Settings file: %s\n",pcFile.c_str());
             return 0;
