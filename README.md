@@ -1,6 +1,6 @@
 # Need for Speed: Hot Pursuit 2 — Native BSD Port
 
-Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2* to BSD and Linux.
+Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2* for BSD and Linux.
 
 ## Platform
 
@@ -19,7 +19,7 @@ You need files extracted from a dumped PS2 NTSC or PAL ISO of a complete NFSHP2 
 On FreeBSD:
 
 ```sh
-sudo pkg install cmake gmake ninja pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
+sudo pkg install cmake pkgconf sdl2 sdl2_ttf dejavu vulkan-loader vulkan-headers openal-soft
 ```
 
 ## Build
