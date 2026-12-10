@@ -53,12 +53,13 @@ Settings, saves and logs live in the profile directory: `~/.local/share/NFSHP2` 
 
 ## Linux
 
-The Linux build is not verified on hardware. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake) and uses OpenAL Soft for audio. The OpenGL backend needs no extra packages: its functions are loaded through SDL at run time.
+The Linux build is known to compile on Fedora and Debian based distros. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake, SDL2_ttf) and uses OpenAL Soft for audio. The OpenGL backend needs no extra packages: its functions are loaded through SDL at run time.
 
 ## Credits
 
 - [HDErick](https://github.com/HDErick) who saved me a lot of work thanks to their [Switch port](https://github.com/HDErick/NFSHP2_Switch_Port) 
 - [Roman](https://github.com/Romalu86) who made [NFSHP2_NativePS2Port](https://github.com/Romalu86/NFSHP2_NativePS2Port)
+- [Gensokyo Club](https://github.com/GensokyoClub) which gave me the idea of porting a 2000s style Win32 Launcher to keep the essence of the old PC games from that time by using SDL_ttf
 
 ## Original README.md
 
