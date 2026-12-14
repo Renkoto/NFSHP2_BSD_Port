@@ -91,19 +91,7 @@ jobs:
           prepare: |
             pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
             mkdir -p /usr/local/lib/pkgconfig
-            cat > /usr/local/lib/pkgconfig/bzip2.pc <<'EOF'
-prefix=/usr
-exec_prefix=${prefix}
-libdir=/usr/lib
-sharedlibdir=/usr/lib
-includedir=/usr/include
-
-Name: bzip2
-Description: bzip2 compression library
-Version: 1.0.8
-Libs: -L${libdir} -lbz2
-Cflags: -I${includedir}
-EOF
+            printf 'prefix=/usr\nexec_prefix=/usr\nlibdir=/usr/lib\nsharedlibdir=/usr/lib\nincludedir=/usr/include\n\nName: bzip2\nDescription: bzip2 compression library\nVersion: 1.0.8\nLibs: -L/usr/lib -lbz2\nCflags: -I/usr/include\n' > /usr/local/lib/pkgconfig/bzip2.pc
 
       - name: Configure CMake
         shell: freebsd {0}
@@ -137,19 +125,7 @@ EOF
           prepare: |
             pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
             mkdir -p /usr/local/lib/pkgconfig
-            cat > /usr/local/lib/pkgconfig/bzip2.pc <<'EOF'
-prefix=/usr
-exec_prefix=${prefix}
-libdir=/usr/lib
-sharedlibdir=/usr/lib
-includedir=/usr/include
-
-Name: bzip2
-Description: bzip2 compression library
-Version: 1.0.8
-Libs: -L${libdir} -lbz2
-Cflags: -I${includedir}
-EOF
+            printf 'prefix=/usr\nexec_prefix=/usr\nlibdir=/usr/lib\nsharedlibdir=/usr/lib\nincludedir=/usr/include\n\nName: bzip2\nDescription: bzip2 compression library\nVersion: 1.0.8\nLibs: -L/usr/lib -lbz2\nCflags: -I/usr/include\n' > /usr/local/lib/pkgconfig/bzip2.pc
 
       - name: Configure CMake
         shell: freebsd {0}
