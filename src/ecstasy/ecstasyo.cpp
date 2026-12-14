@@ -292,7 +292,10 @@ struct EcstasyOpenGLDevice::Storage {
     bool previousNeeded{};
 
     GlProgram program{};
-    unsigned int linearSampler{};   // render-target sampling
+    unsigned int linearSampler{};   // post-process and fallback sampling
+    unsigned int targetSampler{};   // render-target sampling (nearest when Authored, like Vulkan)
+    GlColorTarget environmentHistory; // target 14 before this frame updated it
+    bool environmentHistoryValid{};
     GlTexture white{};
     bool sceneHasImage{}; // resolved image holds a completed frame
     struct SmaaState {
@@ -883,6 +886,8 @@ GlTexture& ResolveTexture(Storage& s,const TextureInfo& info,bool repeatedPaddin
     const auto signature=TextureSignature(info);
     if(entry.signature==signature && (entry.valid || entry.failed))return entry;
     if(!UploadTexture(s,info,repeatedPadding,entry)) {
+        static int reported=0;
+        if(reported++<8)std::fprintf(stderr,"[OpenGL] texture upload failed; drawing it as plain white\n");
         // Keep sampling something sane instead of dropping the draw; do not
         // retry until the source bytes change.
         DestroyTexture(s,entry);
@@ -946,6 +951,15 @@ void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std:
     gl.BindTexture(GL_TEXTURE_2D,0);
 }
 
+// The mapped environment target samples with opaque alpha (PAL1086E8;
+// Vulkan's reflectionSampleView swizzles A to ONE).
+void SetOpaqueAlphaSwizzle(Storage& s,const GlColorTarget& target)
+{
+    s.gl.BindTexture(GL_TEXTURE_2D,target.colorTexture);
+    s.gl.TexParameteri(GL_TEXTURE_2D,0x8E45,1); // GL_TEXTURE_SWIZZLE_A = GL_ONE
+    s.gl.BindTexture(GL_TEXTURE_2D,0);
+}
+
 GlColorTarget& OffscreenTarget(Storage& s,int id,std::uint32_t width,std::uint32_t height)
 {
     auto& target=s.targets[id];
@@ -960,13 +974,7 @@ GlColorTarget& OffscreenTarget(Storage& s,int id,std::uint32_t width,std::uint32
     }
     if(!target.fbo || target.width!=width || target.height!=height) {
         CreateColorTarget(s,target,width,height,true);
-        if(id==14) {
-            // The mapped environment target samples with opaque alpha (PAL1086E8;
-            // Vulkan's reflectionSampleView swizzles A to ONE).
-            s.gl.BindTexture(GL_TEXTURE_2D,target.colorTexture);
-            s.gl.TexParameteri(GL_TEXTURE_2D,0x8E45,1); // GL_TEXTURE_SWIZZLE_A = GL_ONE
-            s.gl.BindTexture(GL_TEXTURE_2D,0);
-        }
+        if(id==14)SetOpaqueAlphaSwizzle(s,target);
     }
     return target;
 }
@@ -1093,7 +1101,11 @@ GlBlendState DecodeBlend(std::uint32_t packed)
     const int a=static_cast<int>(packed&255u),b=static_cast<int>((packed>>8)&255u),
         c=static_cast<int>((packed>>16)&255u),d=static_cast<int>(packed>>24);
     GlBlendState fallback{true,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_FUNC_ADD};
-    if(a>2 || b>2 || c>2 || d>2)return fallback;
+    static int reported=0;
+    const auto warn=[&] {
+        if(reported++<8)std::fprintf(stderr,"[OpenGL] unsupported blend equation 0x%08x; using alpha blending\n",packed);
+    };
+    if(a>2 || b>2 || c>2 || d>2) {warn();return fallback;}
     const unsigned int factor=c==0 ? GL_SRC_ALPHA:c==1 ? GL_DST_ALPHA:GL_CONSTANT_ALPHA;
     const unsigned int inverse=c==0 ? GL_ONE_MINUS_SRC_ALPHA:c==1 ? GL_ONE_MINUS_DST_ALPHA:GL_ONE_MINUS_CONSTANT_ALPHA;
     bool unsupported=false;
@@ -1109,7 +1121,7 @@ GlBlendState DecodeBlend(std::uint32_t packed)
     GlBlendState state;
     state.source=coefficient(0,sourceNegative);
     state.destination=coefficient(1,destinationNegative);
-    if(unsupported || (sourceNegative && destinationNegative))return fallback;
+    if(unsupported || (sourceNegative && destinationNegative)) {warn();return fallback;}
     state.equation=sourceNegative ? GL_FUNC_REVERSE_SUBTRACT:destinationNegative ? GL_FUNC_SUBTRACT:GL_FUNC_ADD;
     state.enable=!(state.source==GL_ONE && state.destination==GL_ZERO && state.equation==GL_FUNC_ADD);
     return state;
@@ -1177,11 +1189,16 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
     unsigned int samplers[3]={s.linearSampler,s.linearSampler,s.linearSampler};
     textured=false;
     if(draw.sampledTarget) {
+        for(auto& sampler:samplers)sampler=s.targetSampler;
         const int id=draw.sampledTarget->id>=7 ? draw.sampledTarget->id:0;
         if(id>=7) {
             const auto found=s.targets.find(id);
             if(found==s.targets.end() || !found->second.complete)return false;
             texture=found->second.colorTexture;
+            // Reflections sample the environment as it was before this
+            // frame's partial update (Vulkan's previousDescriptor).
+            if(id==14 && draw.sampledPreviousFrame && s.environmentHistoryValid)
+                texture=s.environmentHistory.colorTexture;
         } else {
             if(!s.scene.previous.colorTexture)return false;
             texture=s.scene.previous.colorTexture;
@@ -1919,7 +1936,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
             const auto* name=gl.GetStringi(GL_EXTENSIONS,static_cast<unsigned int>(i));
             if(name && gl.ClipControl && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_clip_control")==0)
                 s.zeroToOne=true;
-            if(name && std::strcmp(reinterpret_cast<const char*>(name),"GL_EXT_texture_filter_anisotropic")==0) {
+            if(name && (std::strcmp(reinterpret_cast<const char*>(name),"GL_EXT_texture_filter_anisotropic")==0 ||
+                std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_texture_filter_anisotropic")==0)) {
                 float maximum=1.0f;
                 // GetFloatv is not in our table; the integer query is exact for small values.
                 int integer=1;gl.GetIntegerv(kMaxTextureMaxAnisotropy,&integer);
@@ -1933,6 +1951,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
 
     // Sampler for render-target sampling and the 1x1 white fallback texture.
     s.linearSampler=MakeSampler(s,true,-1,false,false,0.0f,1.0f);
+    s.targetSampler=MakeSampler(s,options.textureFilter!=EcstasyTextureFilter::Authored,-1,false,false,0.0f,1.0f);
     s.white.id=0;
     gl.GenTextures(1,&s.white.id);
     gl.BindTexture(GL_TEXTURE_2D,s.white.id);
@@ -1972,10 +1991,12 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     s.textures.clear();
     for(auto& entry:s.targets)DestroyColorTarget(gl,entry.second);
     s.targets.clear();
+    DestroyColorTarget(gl,s.environmentHistory);
     DestroyScene(s);
     if(s.white.id)gl.DeleteTextures(1,&s.white.id);
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
     if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
+    if(s.targetSampler)gl.DeleteSamplers(1,&s.targetSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
     for(auto& variant:s.sceneProgram)if(variant.id)gl.DeleteProgram(variant.id);
     for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
@@ -2062,6 +2083,29 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,s.scene.previous.fbo);
             gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
                 0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        }
+    }
+    // Environment history: target 14 is updated a few faces at a time, so a
+    // reader that asks for the previous frame needs the image from before
+    // this frame's draws touch it.
+    s.environmentHistoryValid=false;
+    if(EcstasyFindNativeHistoryReaders(frame.Commands()).environment) {
+        const auto found=s.targets.find(14);
+        if(found!=s.targets.end() && found->second.complete && found->second.initialized) {
+            const auto& source=found->second;
+            auto& history=s.environmentHistory;
+            if(!history.fbo || history.width!=source.width || history.height!=source.height) {
+                CreateColorTarget(s,history,source.width,source.height,false);
+                if(history.complete)SetOpaqueAlphaSwizzle(s,history);
+            }
+            if(history.complete) {
+                gl.Disable(GL_SCISSOR_TEST);
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER,source.fbo);
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,history.fbo);
+                gl.BlitFramebuffer(0,0,static_cast<int>(source.width),static_cast<int>(source.height),
+                    0,0,static_cast<int>(source.width),static_cast<int>(source.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                s.environmentHistoryValid=true;
+            }
         }
     }
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);

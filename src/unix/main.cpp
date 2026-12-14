@@ -48,6 +48,7 @@
 namespace hp2 {
 
 #ifdef HP2_ENABLE_OPENGL
+void PrepareOpenGLWindowAttributes();
 void* CreateOpenGLContext(SDL_Window* window);
 void DestroyOpenGLContext(void* context);
 void MakeOpenGLCurrent(void* window,void* context);
@@ -182,6 +183,9 @@ public:
                 (SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN);
 #else
             const Uint32 windowFlags=SDL_WINDOW_VULKAN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_HIDDEN;
+#endif
+#ifdef HP2_ENABLE_OPENGL
+            if(!vulkan)PrepareOpenGLWindowAttributes();
 #endif
             window_=SDL_CreateWindow("Need for Speed Hot Pursuit 2",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,
                 settings.width,settings.height,windowFlags);
