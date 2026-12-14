@@ -4,7 +4,7 @@ Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2
 
 ## Platform
 
-This port targets FreeBSD (built on FreeBSD 15.1 amd64). It requires a GPU with Vulkan 1.1+ or OpenGL 3.3 core support.
+This port primarly targets FreeBSD 14.1 and later. It requires a GPU with Vulkan 1.1+ or OpenGL 3.3 core support.
 
 Both graphics backends are built by default. The renderer is chosen at run time: `auto` (the default) tries Vulkan first and falls back to OpenGL if Vulkan cannot be initialised. Force one with `--renderer vulkan` or `--renderer gl`, or set `renderer=auto|vulkan|gl` in `settings.ini`.
 
@@ -53,7 +53,7 @@ Settings, saves and logs live in the profile directory: `~/.local/share/NFSHP2` 
 
 ## Linux
 
-The Linux build is known to compile on Fedora and Debian based distros. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake, SDL2_ttf) and uses OpenAL Soft for audio. The OpenGL backend needs no extra packages: its functions are loaded through SDL at run time.
+The Linux build is known to compile on Fedora, RHEL and Debian based distros. It needs the same dependencies (`libsdl2-dev`, `libvulkan-dev`, `libopenal-dev`, `pkg-config`, CMake, SDL2_ttf) and uses OpenAL Soft for audio. The OpenGL backend needs no extra packages: its functions are loaded through SDL at run time.
 
 ## Credits
 
