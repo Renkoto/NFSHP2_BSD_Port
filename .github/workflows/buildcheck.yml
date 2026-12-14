@@ -88,7 +88,7 @@ jobs:
           copyback: true
           cache-after-prepare: true
           prepare: |
-            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft
+            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
 
       - name: Configure CMake
         shell: freebsd {0}
@@ -120,7 +120,7 @@ jobs:
           copyback: true
           cache-after-prepare: true
           prepare: |
-            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft
+            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
 
       - name: Configure CMake
         shell: freebsd {0}
