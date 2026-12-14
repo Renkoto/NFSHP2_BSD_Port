@@ -87,7 +87,7 @@ jobs:
           release: "14.1"
           mem: 12288
           copyback: true
-          cache-after-prepare: true
+          cache-after-prepare: false
           prepare: |
             pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
             mkdir -p /usr/local/lib/pkgconfig
@@ -121,7 +121,7 @@ jobs:
           release: "14.1"
           mem: 12288
           copyback: true
-          cache-after-prepare: true
+          cache-after-prepare: false
           prepare: |
             pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft bzip2 freetype2
             mkdir -p /usr/local/lib/pkgconfig
