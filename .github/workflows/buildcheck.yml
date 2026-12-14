@@ -1,0 +1,138 @@
+name: Build Check
+
+on:
+  push:
+    branches:
+      - "*"
+    tags:
+      - "*"
+  pull_request:
+    branches:
+      - "*"
+
+jobs:
+  rocky9-debug:
+    name: Rocky Linux 9 x86_64 Debug
+    runs-on: ubuntu-latest
+    container: rockylinux/rockylinux:9
+
+    steps:
+      - name: Install Build Dependencies
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+          dnf config-manager --set-enabled devel || true
+          dnf install -y cmake gcc-c++ ninja-build pkgconf \
+            SDL2-devel SDL2_ttf-devel \
+            vulkan-headers vulkan-loader-devel \
+            openal-soft-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build Debug
+        run: cmake --build build -j$(nproc)
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocky9-x86_64-debug
+          path: build/NFSHP2
+
+  rocky9-release:
+    name: Rocky Linux 9 x86_64 Release
+    runs-on: ubuntu-latest
+    container: rockylinux/rockylinux:9
+
+    steps:
+      - name: Install Build Dependencies
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+          dnf config-manager --set-enabled devel || true
+          dnf install -y cmake gcc-c++ ninja-build pkgconf \
+            SDL2-devel SDL2_ttf-devel \
+            vulkan-headers vulkan-loader-devel \
+            openal-soft-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Release
+        run: cmake --build build -j$(nproc)
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocky9-x86_64-release
+          path: build/NFSHP2
+
+  freebsd-debug:
+    name: FreeBSD 14.1 x86_64 Debug
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.1"
+          mem: 12288
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft
+
+      - name: Configure CMake
+        shell: freebsd {0}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Build Debug
+        shell: freebsd {0}
+        run: cmake --build build -j4
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-x86_64-debug
+          path: build/NFSHP2
+
+  freebsd-release:
+    name: FreeBSD 14.1 x86_64 Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.1"
+          mem: 12288
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y cmake ninja git pkgconf sdl2 sdl2_ttf vulkan-headers vulkan-loader openal-soft
+
+      - name: Configure CMake
+        shell: freebsd {0}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Build Release
+        shell: freebsd {0}
+        run: cmake --build build -j4
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-x86_64-release
+          path: build/NFSHP2
