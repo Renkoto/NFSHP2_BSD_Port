@@ -140,12 +140,22 @@ std::size_t FreeMemory()
     std::ifstream meminfo("/proc/meminfo");
     std::string key;unsigned long long value=0;
     std::string line;
+    unsigned long long memAvailable=0,memFree=0,buffers=0,cached=0;
+    bool haveAvailable=false,haveFree=false;
     while(std::getline(meminfo,line)) {
         std::istringstream fields(line);
-        if(fields>>key>>value && key=="MemAvailable:")
-            return static_cast<std::size_t>(std::min<unsigned long long>(value*1024ull,
-                std::numeric_limits<std::size_t>::max()));
+        if(!(fields>>key>>value))continue;
+        if(key=="MemAvailable:"){memAvailable=value;haveAvailable=true;}
+        else if(key=="MemFree:"){memFree=value;haveFree=true;}
+        else if(key=="Buffers:"){buffers=value;}
+        else if(key=="Cached:"){cached=value;}
     }
+    if(haveAvailable)
+        return static_cast<std::size_t>(std::min<unsigned long long>(memAvailable*1024ull,
+            std::numeric_limits<std::size_t>::max()));
+    if(haveFree)
+        return static_cast<std::size_t>(std::min<unsigned long long>((memFree+buffers+cached)*1024ull,
+            std::numeric_limits<std::size_t>::max()));
     throw std::runtime_error("MemAvailable is missing from /proc/meminfo");
 #else
     const long pages=sysconf(_SC_PHYS_PAGES),size=sysconf(_SC_PAGESIZE);
