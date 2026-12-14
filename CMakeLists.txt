@@ -366,7 +366,23 @@ if(UNIX AND NOT APPLE AND (HP2_ENABLE_VULKAN OR HP2_ENABLE_OPENGL))
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
     option(HP2_UNIX_LAUNCHER "Build the SDL2 settings launcher (needs SDL2_ttf)" ON)
     if(HP2_UNIX_LAUNCHER)
-        pkg_check_modules(SDL2_TTF REQUIRED IMPORTED_TARGET SDL2_ttf)
+        # pkg-config can fail on a missing transitive .pc (FreeBSD 14.1 freetype2
+        # requires bzip2.pc, which the base system does not ship), so fall back
+        # to locating the library and header directly.
+        pkg_check_modules(SDL2_TTF QUIET IMPORTED_TARGET SDL2_ttf)
+        if(SDL2_TTF_FOUND)
+            set(HP2_SDL2_TTF_TARGET PkgConfig::SDL2_TTF)
+        else()
+            find_library(HP2_SDL2_TTF_LIBRARY SDL2_ttf)
+            find_path(HP2_SDL2_TTF_INCLUDE_DIR SDL_ttf.h PATH_SUFFIXES SDL2)
+            if(NOT HP2_SDL2_TTF_LIBRARY OR NOT HP2_SDL2_TTF_INCLUDE_DIR)
+                message(FATAL_ERROR "SDL2_ttf not found. Install it or configure with -DHP2_UNIX_LAUNCHER=OFF")
+            endif()
+            add_library(hp2_sdl2_ttf UNKNOWN IMPORTED)
+            set_target_properties(hp2_sdl2_ttf PROPERTIES IMPORTED_LOCATION "${HP2_SDL2_TTF_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${HP2_SDL2_TTF_INCLUDE_DIR}")
+            set(HP2_SDL2_TTF_TARGET hp2_sdl2_ttf)
+        endif()
     endif()
     find_package(Threads REQUIRED)
     find_library(HP2_OPENAL_LIBRARY NAMES openal OpenAL)
@@ -384,7 +400,7 @@ if(UNIX AND NOT APPLE AND (HP2_ENABLE_VULKAN OR HP2_ENABLE_OPENGL))
     if(HP2_UNIX_LAUNCHER)
         target_sources(NFSHP2 PRIVATE src/unix/launcher.cpp)
         target_compile_definitions(NFSHP2 PRIVATE HP2_UNIX_LAUNCHER=1)
-        target_link_libraries(NFSHP2 PRIVATE PkgConfig::SDL2_TTF)
+        target_link_libraries(NFSHP2 PRIVATE ${HP2_SDL2_TTF_TARGET})
     endif()
     # OpenGL functions are loaded at runtime via SDL_GL_GetProcAddress;
     # we only need the Khronos glcorearb.h declarations (vendored, like Vulkan).
