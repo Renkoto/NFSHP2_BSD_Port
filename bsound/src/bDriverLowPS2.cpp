@@ -241,7 +241,7 @@ bool ReadMoviePcmChunk(const WorldAudioStreamSource& source,Ps2AdpcmHistory& his
     // The final _MOVIE route reads the callback directly, with no VAG header.
     // AVI01wb chunks may split either track; the original FIFO joins them.
     constexpr size_t trackBytes=0x8000;
-    std::array<uint8_t,trackBytes*2> encoded;
+    std::array<uint8_t,trackBytes*2> encoded{};
     if (!worldAudioReadMovieStream(source,encoded.data(),static_cast<uint32_t>(encoded.size())))
         return false; // RingBuffer zeroes short reads without consuming FIFO.
     pcm=DecodePs2Adpcm(encoded.data(),encoded.size(),source.sampleRate,2,trackBytes,false,&history);
