@@ -179,7 +179,7 @@ struct GLProcs {
         bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
-        bind(GetQueryObjectui64v,"glGetQueryObjectui64v");bind(QueryCounter,"glQueryCounter",false);bind(FenceSync,"glFenceSync",false);bind(ClientWaitSync,"glClientWaitSync",false);bind(DeleteSync,"glDeleteSync",false);bind(GetError,"glGetError");
+        bind(GetQueryObjectui64v,"glGetQueryObjectui64v",false);bind(QueryCounter,"glQueryCounter",false);bind(FenceSync,"glFenceSync",false);bind(ClientWaitSync,"glClientWaitSync",false);bind(DeleteSync,"glDeleteSync",false);bind(GetError,"glGetError");
         bind(GetIntegerv,"glGetIntegerv");bind(GetString,"glGetString");bind(GetStringi,"glGetStringi");
         bind(ReadPixels,"glReadPixels");
         bind(BindFramebuffer,"glBindFramebuffer");bind(DeleteFramebuffers,"glDeleteFramebuffers");
@@ -278,6 +278,8 @@ struct EcstasyOpenGLDevice::Storage {
     bool zeroToOne{};
     // glDrawElementsBaseVertex is missing on plain GL 3.1; indices are rebased on the CPU then.
     bool baseVertex{};
+    bool timerQuery{}; // GL 3.3 / ARB_timer_query
+    int glVersion{};   // major*10+minor
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
@@ -1836,7 +1838,7 @@ void PublishDepthTransfers(Storage& s,const EcstasyFrame& frame)
 // Records the GPU time at which a stage of the frame finished (debug only).
 void GpuMark(Storage& s,const char* label)
 {
-    if(!s.debug || !s.gl.QueryCounter)return;
+    if(!s.debug || !s.timerQuery || !s.gl.QueryCounter)return;
     auto& m=s.marks;
     const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuMarks::kSlots);
     if(!m.created) {
@@ -1928,6 +1930,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         // GL_VERSION starts with "major.minor" on desktop GL.
         int major=0,minor=0;
         std::sscanf(text(GL_VERSION),"%d.%d",&major,&minor);
+        s.glVersion=major*10+minor;
         if(major*10+minor<31)
             throw std::runtime_error("OpenGL backend: OpenGL 3.1 or newer is required");
         if(major*10+minor<33)s.glslVersion="#version 140\n";
@@ -1936,6 +1939,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         const char* legacy=std::getenv("HP2_GL_LEGACY");
         s.legacy=legacy && *legacy && *legacy!='0';
         if(s.legacy)s.baseVertex=false;
+        s.timerQuery=s.glVersion>=33 && gl.GetQueryObjectui64v && !s.legacy;
     }
 
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
@@ -1957,6 +1961,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         int count=0;gl.GetIntegerv(GL_NUM_EXTENSIONS,&count);
         for(int i=0;i<count;++i) {
             const auto* name=gl.GetStringi(GL_EXTENSIONS,static_cast<unsigned int>(i));
+            if(name && gl.GetQueryObjectui64v && !s.legacy && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_timer_query")==0)
+                s.timerQuery=true;
             if(name && gl.ClipControl && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_clip_control")==0)
                 s.zeroToOne=true;
             if(name && (std::strcmp(reinterpret_cast<const char*>(name),"GL_EXT_texture_filter_anisotropic")==0 ||
@@ -1997,7 +2003,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
 
     EnsureProgram(s);
     EnsureBuffers(s);
-    gl.GenQueries(2,s.timerQueries);
+    if(s.timerQuery)gl.GenQueries(2,s.timerQueries);
     gl.GetError();
     CheckError(s,"initialisation");
     s.ready=true;
