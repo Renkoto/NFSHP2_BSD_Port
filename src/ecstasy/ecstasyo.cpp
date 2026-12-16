@@ -279,6 +279,7 @@ struct EcstasyOpenGLDevice::Storage {
     bool zeroToOne{};
     // glDrawElementsBaseVertex is missing on plain GL 3.1; indices are rebased on the CPU then.
     bool baseVertex{};
+    bool textureSwizzle{}; // GL 3.3 / ARB_texture_swizzle; else alpha of target 14 is kept at 1 by a colour mask
     // GL 3.3 / ARB_sampler_objects. Without them a "sampler" is an index into
     // softSamplers and its state is written into the texture's own parameters.
     bool samplerObjects{};
@@ -1023,6 +1024,7 @@ void CreateColorTarget(Storage& s,GlColorTarget& target,std::uint32_t width,std:
 // Vulkan's reflectionSampleView swizzles A to ONE).
 void SetOpaqueAlphaSwizzle(Storage& s,const GlColorTarget& target)
 {
+    if(!s.textureSwizzle)return; // renderPending keeps alpha at its cleared 1.0 instead
     s.gl.BindTexture(GL_TEXTURE_2D,target.colorTexture);
     s.gl.TexParameteri(GL_TEXTURE_2D,0x8E45,1); // GL_TEXTURE_SWIZZLE_A = GL_ONE
     s.gl.BindTexture(GL_TEXTURE_2D,0);
@@ -2008,6 +2010,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         const char* legacy=std::getenv("HP2_GL_LEGACY");
         s.legacy=legacy && *legacy && *legacy!='0';
         if(s.legacy)s.baseVertex=false;
+        s.textureSwizzle=s.glVersion>=33 && !s.legacy;
         s.samplerObjects=s.glVersion>=33 && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy;
         s.timerQuery=s.glVersion>=33 && gl.GetQueryObjectui64v && !s.legacy;
     }
@@ -2034,6 +2037,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
             if(name && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy &&
                 std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_sampler_objects")==0)
                 s.samplerObjects=true;
+            if(name && !s.legacy && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_texture_swizzle")==0)
+                s.textureSwizzle=true;
             if(name && gl.GetQueryObjectui64v && !s.legacy && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_timer_query")==0)
                 s.timerQuery=true;
             if(name && gl.ClipControl && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_clip_control")==0)
@@ -2345,6 +2350,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             std::chrono::steady_clock::now()-stateStart).count();
 
         const auto drawCallStart=profileNow();
+        const bool keepOpaqueAlpha=!s.textureSwizzle && draw.target->id==14;
+        if(keepOpaqueAlpha)gl.ColorMask(1,1,1,0);
         const auto* indexOffset=reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
             pendingVertices*sizeof(EcstasyNativeVertex)+entry.indexStart*sizeof(std::uint32_t)));
         if(s.baseVertex)
@@ -2354,6 +2361,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         else
             gl.DrawElements(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
                 static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,indexOffset);
+        if(keepOpaqueAlpha)gl.ColorMask(1,1,1,1);
         if(profiling)s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-drawCallStart).count();
         ++s.profile.stateCalls;
