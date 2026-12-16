@@ -175,7 +175,7 @@ struct GLProcs {
         bind(BindVertexArray,"glBindVertexArray");bind(GenBuffers,"glGenBuffers");bind(DeleteBuffers,"glDeleteBuffers");
         bind(BindBuffer,"glBindBuffer");bind(BufferData,"glBufferData");
         bind(VertexAttribPointer,"glVertexAttribPointer");bind(EnableVertexAttribArray,"glEnableVertexAttribArray");
-        bind(DrawElements,"glDrawElements");bind(DrawElementsBaseVertex,"glDrawElementsBaseVertex");
+        bind(DrawElements,"glDrawElements");bind(DrawElementsBaseVertex,"glDrawElementsBaseVertex",false); // GL 3.2 / ARB_draw_elements_base_vertex, optional
         bind(DrawArrays,"glDrawArrays");bind(Finish,"glFinish");bind(DepthRange,"glDepthRange");bind(ClipControl,"glClipControl",false);bind(MapBuffer,"glMapBuffer");bind(UnmapBuffer,"glUnmapBuffer");
         bind(GenQueries,"glGenQueries");bind(DeleteQueries,"glDeleteQueries");bind(BeginQuery,"glBeginQuery");
         bind(EndQuery,"glEndQuery");bind(GetQueryObjectiv,"glGetQueryObjectiv");
@@ -276,6 +276,9 @@ struct EcstasyOpenGLDevice::Storage {
     std::uint32_t anisotropy{1};
     float maxAnisotropy{1.0f};
     bool zeroToOne{};
+    // glDrawElementsBaseVertex is missing on plain GL 3.1; indices are rebased on the CPU then.
+    bool baseVertex{};
+    bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
     void* nativeWindow{};
@@ -1928,6 +1931,11 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         if(major*10+minor<31)
             throw std::runtime_error("OpenGL backend: OpenGL 3.1 or newer is required");
         if(major*10+minor<33)s.glslVersion="#version 140\n";
+        s.baseVertex=gl.DrawElementsBaseVertex!=nullptr;
+        // HP2_GL_LEGACY=1 forces the plain GL 3.1 fallbacks for testing on newer drivers.
+        const char* legacy=std::getenv("HP2_GL_LEGACY");
+        s.legacy=legacy && *legacy && *legacy!='0';
+        if(s.legacy)s.baseVertex=false;
     }
 
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
@@ -2258,12 +2266,15 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             std::chrono::steady_clock::now()-stateStart).count();
 
         const auto drawCallStart=profileNow();
-        gl.DrawElementsBaseVertex(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
-            static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,
-            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
-                pendingVertices*sizeof(EcstasyNativeVertex)+
-                entry.indexStart*sizeof(std::uint32_t))),
-            static_cast<int>(entry.vertexStart));
+        const auto* indexOffset=reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+            pendingVertices*sizeof(EcstasyNativeVertex)+entry.indexStart*sizeof(std::uint32_t)));
+        if(s.baseVertex)
+            gl.DrawElementsBaseVertex(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
+                static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,indexOffset,
+                static_cast<int>(entry.vertexStart));
+        else
+            gl.DrawElements(entry.lineTopology ? GL_LINES:GL_TRIANGLES,
+                static_cast<int>(entry.indexCount),GL_UNSIGNED_INT,indexOffset);
         if(profiling)s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-drawCallStart).count();
         ++s.profile.stateCalls;
@@ -2314,8 +2325,15 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 if(bytes)std::memcpy(scratch.data()+entry.vertexStart*sizeof(EcstasyNativeVertex),
                     entry.prep.vertices.data(),bytes);
                 const std::size_t indices=entry.prep.indices.size()*sizeof(std::uint32_t);
-                if(indices)std::memcpy(scratch.data()+vertexBytes+entry.indexStart*sizeof(std::uint32_t),
-                    entry.prep.indices.data(),indices);
+                if(!indices)continue;
+                auto* destination=scratch.data()+vertexBytes+entry.indexStart*sizeof(std::uint32_t);
+                if(s.baseVertex || entry.vertexStart==0) {
+                    std::memcpy(destination,entry.prep.indices.data(),indices);
+                } else {
+                    std::uint32_t* out=reinterpret_cast<std::uint32_t*>(destination);
+                    for(std::size_t i=0;i<entry.prep.indices.size();++i)
+                        out[i]=static_cast<std::uint32_t>(entry.prep.indices[i])+entry.vertexStart;
+                }
             }
             const auto uploadStart=profileNow();
             gl.BindBuffer(GL_ARRAY_BUFFER,s.vbo);
