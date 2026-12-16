@@ -77,6 +77,7 @@ struct GLProcs {
     void (*DeleteSamplers)(int,const unsigned int*){};
     void (*BindSampler)(unsigned int,unsigned int){};
     void (*SamplerParameteri)(unsigned int,unsigned int,int){};
+    void (*TexParameterf)(unsigned int,unsigned int,float){};
     void (*SamplerParameterf)(unsigned int,unsigned int,float){};
     unsigned int (*CreateProgram)(){};
     void (*DeleteProgram)(unsigned int){};
@@ -162,8 +163,8 @@ struct GLProcs {
         bind(DepthMask,"glDepthMask");bind(ColorMask,"glColorMask");bind(ActiveTexture,"glActiveTexture");
         bind(BindTexture,"glBindTexture");bind(TexParameteri,"glTexParameteri");bind(TexImage2D,"glTexImage2D");
         bind(DeleteTextures,"glDeleteTextures");bind(GenTextures,"glGenTextures");bind(PixelStorei,"glPixelStorei");
-        bind(GenSamplers,"glGenSamplers");bind(DeleteSamplers,"glDeleteSamplers");bind(BindSampler,"glBindSampler");
-        bind(SamplerParameteri,"glSamplerParameteri");bind(SamplerParameterf,"glSamplerParameterf");
+        bind(GenSamplers,"glGenSamplers",false);bind(DeleteSamplers,"glDeleteSamplers",false);bind(BindSampler,"glBindSampler",false);
+        bind(SamplerParameteri,"glSamplerParameteri",false);bind(SamplerParameterf,"glSamplerParameterf",false);bind(TexParameterf,"glTexParameterf");
         bind(CreateProgram,"glCreateProgram");bind(DeleteProgram,"glDeleteProgram");
         bind(CreateShader,"glCreateShader");bind(DeleteShader,"glDeleteShader");bind(ShaderSource,"glShaderSource");
         bind(CompileShader,"glCompileShader");bind(AttachShader,"glAttachShader");bind(BindAttribLocation,"glBindAttribLocation");bind(LinkProgram,"glLinkProgram");
@@ -278,6 +279,14 @@ struct EcstasyOpenGLDevice::Storage {
     bool zeroToOne{};
     // glDrawElementsBaseVertex is missing on plain GL 3.1; indices are rebased on the CPU then.
     bool baseVertex{};
+    // GL 3.3 / ARB_sampler_objects. Without them a "sampler" is an index into
+    // softSamplers and its state is written into the texture's own parameters.
+    bool samplerObjects{};
+    struct SoftSampler {unsigned int minFilter{},magFilter{};bool repeatS{},repeatT{};float maxLod{},anisotropy{};};
+    std::vector<SoftSampler> softSamplers;
+    std::vector<unsigned int> softSamplerFree;
+    std::unordered_map<unsigned int,std::pair<unsigned int,unsigned int>> softApplied; // texture -> (min,mag) sampler
+    std::uint64_t softEpoch{~0ull};
     bool timerQuery{}; // GL 3.3 / ARB_timer_query
     int glVersion{};   // major*10+minor
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
@@ -571,7 +580,7 @@ void ApplyCachedTexture(Storage& s,unsigned int unit,unsigned int texture,unsign
         cache.textureValid[unit]=true;cache.textures[unit]=texture;
         ++s.profile.textureBinds;
     }
-    if(!cache.samplerValid[unit] || cache.samplers[unit]!=sampler) {
+    if(s.samplerObjects && (!cache.samplerValid[unit] || cache.samplers[unit]!=sampler)) {
         s.gl.BindSampler(unit,sampler);
         cache.samplerValid[unit]=true;cache.samplers[unit]=sampler;
         ++s.profile.samplerBinds;
@@ -741,11 +750,21 @@ unsigned int MakeSampler(Storage& s,bool linearTexel,int mipmap /*-1 none,0 near
     bool repeatS,bool repeatT,float maxLod,float anisotropy)
 {
     GLProcs& gl=s.gl;
-    unsigned int sampler{};
-    gl.GenSamplers(1,&sampler);
     unsigned int minFilter=linearTexel ? GL_LINEAR:GL_NEAREST;
     if(mipmap==0)minFilter=linearTexel ? GL_LINEAR_MIPMAP_NEAREST:GL_NEAREST_MIPMAP_NEAREST;
     else if(mipmap==1)minFilter=linearTexel ? GL_LINEAR_MIPMAP_LINEAR:GL_NEAREST_MIPMAP_LINEAR;
+    if(!s.samplerObjects) {
+        const Storage::SoftSampler soft{static_cast<unsigned int>(minFilter),static_cast<unsigned int>(linearTexel ? GL_LINEAR:GL_NEAREST),repeatS,repeatT,maxLod,anisotropy};
+        if(!s.softSamplerFree.empty()) {
+            const auto handle=s.softSamplerFree.back();s.softSamplerFree.pop_back();
+            s.softSamplers[handle-1]=soft;
+            return handle;
+        }
+        s.softSamplers.push_back(soft);
+        return static_cast<unsigned int>(s.softSamplers.size());
+    }
+    unsigned int sampler{};
+    gl.GenSamplers(1,&sampler);
     gl.SamplerParameteri(sampler,GL_TEXTURE_MIN_FILTER,static_cast<int>(minFilter));
     gl.SamplerParameteri(sampler,GL_TEXTURE_MAG_FILTER,linearTexel ? GL_LINEAR:GL_NEAREST);
     gl.SamplerParameteri(sampler,GL_TEXTURE_WRAP_S,repeatS ? GL_REPEAT:GL_CLAMP_TO_EDGE);
@@ -754,6 +773,44 @@ unsigned int MakeSampler(Storage& s,bool linearTexel,int mipmap /*-1 none,0 near
     gl.SamplerParameterf(sampler,GL_TEXTURE_MAX_LOD,maxLod);
     if(anisotropy>1.0f)gl.SamplerParameterf(sampler,kTextureMaxAnisotropy,anisotropy);
     return sampler;
+}
+
+void FreeSampler(Storage& s,unsigned int sampler)
+{
+    if(!sampler)return;
+    if(s.samplerObjects)s.gl.DeleteSamplers(1,&sampler);
+    else s.softSamplerFree.push_back(sampler);
+}
+
+// Without sampler objects: writes the sampler state into the texture bound to
+// GL_TEXTURE_2D on the active unit. The minification side (filter, wrap, LOD,
+// anisotropy) comes from `minSampler`, the magnification filter from
+// `magSampler`. Repeated binds of the same pair are skipped; the cache is
+// dropped whenever texture ids may have been recycled.
+void ApplySoftSampler(Storage& s,unsigned int texture,unsigned int minSampler,unsigned int magSampler)
+{
+    if(s.samplerObjects || !minSampler || !magSampler)return;
+    if(s.softEpoch!=s.textureEpoch) {s.softApplied.clear();s.softEpoch=s.textureEpoch;}
+    auto& applied=s.softApplied[texture];
+    if(applied.first==minSampler && applied.second==magSampler)return;
+    applied={minSampler,magSampler};
+    GLProcs& gl=s.gl;
+    const auto& low=s.softSamplers[minSampler-1];
+    const auto& high=s.softSamplers[magSampler-1];
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,static_cast<int>(low.minFilter));
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,static_cast<int>(high.magFilter));
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,low.repeatS ? GL_REPEAT:GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,low.repeatT ? GL_REPEAT:GL_CLAMP_TO_EDGE);
+    gl.TexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MIN_LOD,0.0f);
+    gl.TexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAX_LOD,low.maxLod);
+    if(low.anisotropy>1.0f && s.maxAnisotropy>1.0f)gl.TexParameterf(GL_TEXTURE_2D,kTextureMaxAnisotropy,low.anisotropy);
+}
+
+// Sampler for a texture just bound on the active unit (see ApplySoftSampler).
+void BindSamplerUnit(Storage& s,unsigned int unit,unsigned int texture,unsigned int sampler)
+{
+    if(s.samplerObjects)s.gl.BindSampler(unit,sampler);
+    else ApplySoftSampler(s,texture,sampler,sampler);
 }
 
 std::uint64_t HashBytes(const std::uint8_t* data,std::size_t size,std::uint64_t seed)
@@ -807,7 +864,7 @@ void DestroyTexture(Storage& s,GlTexture& texture)
 {
     if(texture.valid && texture.id)s.gl.DeleteTextures(1,&texture.id);
     for(auto& sampler:texture.samplers)
-        if(texture.valid && sampler)s.gl.DeleteSamplers(1,&sampler);
+        if(texture.valid && sampler)FreeSampler(s,sampler);
     texture=GlTexture{};
     ++s.textureEpoch; // ids may be reused; the draw-state shadow is stale
 }
@@ -1228,6 +1285,16 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
     if(s.textureEpoch!=s.drawState.textureEpoch)InvalidateDrawState(s);
     for(unsigned int unit=0;unit<3;++unit)
         ApplyCachedTexture(s,unit,texture,samplers[unit]);
+    if(!s.samplerObjects) {
+        // All three shader samplers read the same texture object here; min from
+        // the authored sampler, mag from the magnification one.
+        auto& cache=s.drawState;
+        if(!cache.activeUnitValid || cache.activeUnit!=0) {
+            s.gl.ActiveTexture(GL_TEXTURE0);
+            cache.activeUnitValid=true;cache.activeUnit=0;
+        }
+        ApplySoftSampler(s,texture,samplers[0],samplers[1]);
+    }
     return true;
 }
 
@@ -1314,12 +1381,12 @@ bool RenderPalettePass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCom
     }
     gl.ActiveTexture(GL_TEXTURE4);
     gl.BindTexture(GL_TEXTURE_2D,s.paletteTexture);
-    gl.BindSampler(4,s.linearSampler);
+    BindSamplerUnit(s,4,s.paletteTexture,s.linearSampler);
     gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
     gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,256,1,0,GL_RGBA,GL_FLOAT,values.data());
     gl.ActiveTexture(GL_TEXTURE3);
     gl.BindTexture(GL_TEXTURE_2D,s.scene.depthCopyTexture);
-    gl.BindSampler(3,s.linearSampler);
+    BindSamplerUnit(s,3,s.scene.depthCopyTexture,s.linearSampler);
 
     gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
     const int vx=static_cast<int>(std::floor(left)),vy=static_cast<int>(std::floor(top));
@@ -1396,18 +1463,19 @@ bool RenderFeedbackPass(Storage& s,const EcstasyFrame& frame,const EcstasyDrawCo
         for(unsigned int unit=0;unit<2;++unit) {
             gl.ActiveTexture(GL_TEXTURE0+unit);
             gl.BindTexture(GL_TEXTURE_2D,resolved.id);
-            gl.BindSampler(unit,resolved.samplers[unit]);
+            if(s.samplerObjects)gl.BindSampler(unit,resolved.samplers[unit]);
+            else if(unit==0)ApplySoftSampler(s,resolved.id,resolved.samplers[0],resolved.samplers[1]);
         }
     } else {
         for(unsigned int unit=0;unit<2;++unit) {
             gl.ActiveTexture(GL_TEXTURE0+unit);
             gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
-            gl.BindSampler(unit,s.linearSampler);
+            BindSamplerUnit(s,unit,s.scene.feedback.colorTexture,s.linearSampler);
         }
     }
     gl.ActiveTexture(GL_TEXTURE2);
     gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
-    gl.BindSampler(2,s.linearSampler);
+    BindSamplerUnit(s,2,s.scene.feedback.colorTexture,s.linearSampler);
 
     gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
     const int vx=static_cast<int>(std::floor(region.viewport[0]));
@@ -1507,7 +1575,7 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     for(unsigned int unit=0;unit<3;++unit) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
         gl.BindTexture(GL_TEXTURE_2D,s.scene.feedback.colorTexture);
-        gl.BindSampler(unit,s.linearSampler);
+        BindSamplerUnit(s,unit,s.scene.feedback.colorTexture,s.linearSampler);
     }
     UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,7);
@@ -1536,7 +1604,7 @@ bool RenderDepthOfFieldPass(Storage& s,const EcstasyFrame& frame,const EcstasyDr
     for(unsigned int unit=0;unit<3;++unit) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
         gl.BindTexture(GL_TEXTURE_2D,s.scene.focusBlur.colorTexture);
-        gl.BindSampler(unit,s.linearSampler);
+        BindSamplerUnit(s,unit,s.scene.focusBlur.colorTexture,s.linearSampler);
     }
     gl.Uniform1i(p.textureFunction,8);
     gl.Uniform1i(p.minification,-1);
@@ -1647,7 +1715,7 @@ bool RenderSmaa(Storage& s)
     const auto bind=[&](unsigned int unit,unsigned int texture) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
         gl.BindTexture(GL_TEXTURE_2D,texture);
-        gl.BindSampler(unit,s.linearSampler);
+        BindSamplerUnit(s,unit,texture,s.linearSampler);
     };
     const unsigned int outputs[3]{scene.smaaEdges.fbo,scene.smaaWeights.fbo,scene.smaaOutput.fbo};
     for(int i=0;i<3;++i) {
@@ -1670,7 +1738,8 @@ bool RenderSmaa(Storage& s)
     gl.DepthMask(1);
     gl.BindVertexArray(s.vao);
     UseProgramCached(s,s.program.id);
-    for(unsigned int unit=1;unit<3;++unit) {gl.ActiveTexture(GL_TEXTURE0+unit);gl.BindSampler(unit,0);}
+    if(s.samplerObjects)
+        for(unsigned int unit=1;unit<3;++unit) {gl.ActiveTexture(GL_TEXTURE0+unit);gl.BindSampler(unit,0);}
     gl.ActiveTexture(GL_TEXTURE0);
     return true;
 }
@@ -1697,7 +1766,7 @@ bool RenderFinalImagePass(Storage& s,unsigned int sourceTexture)
     for(unsigned int unit=0;unit<3;++unit) {
         gl.ActiveTexture(GL_TEXTURE0+unit);
         gl.BindTexture(GL_TEXTURE_2D,sourceTexture);
-        gl.BindSampler(unit,s.linearSampler);
+        BindSamplerUnit(s,unit,sourceTexture,s.linearSampler);
     }
     UseProgramCached(s,p.id);
     gl.Uniform1i(p.textureFunction,fxaa ? 4:11);
@@ -1939,6 +2008,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         const char* legacy=std::getenv("HP2_GL_LEGACY");
         s.legacy=legacy && *legacy && *legacy!='0';
         if(s.legacy)s.baseVertex=false;
+        s.samplerObjects=s.glVersion>=33 && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy;
         s.timerQuery=s.glVersion>=33 && gl.GetQueryObjectui64v && !s.legacy;
     }
 
@@ -1961,6 +2031,9 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         int count=0;gl.GetIntegerv(GL_NUM_EXTENSIONS,&count);
         for(int i=0;i<count;++i) {
             const auto* name=gl.GetStringi(GL_EXTENSIONS,static_cast<unsigned int>(i));
+            if(name && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy &&
+                std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_sampler_objects")==0)
+                s.samplerObjects=true;
             if(name && gl.GetQueryObjectui64v && !s.legacy && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_timer_query")==0)
                 s.timerQuery=true;
             if(name && gl.ClipControl && std::strcmp(reinterpret_cast<const char*>(name),"GL_ARB_clip_control")==0)
@@ -2024,8 +2097,8 @@ EcstasyOpenGLDevice::~EcstasyOpenGLDevice()
     DestroyScene(s);
     if(s.white.id)gl.DeleteTextures(1,&s.white.id);
     if(s.paletteTexture)gl.DeleteTextures(1,&s.paletteTexture);
-    if(s.linearSampler)gl.DeleteSamplers(1,&s.linearSampler);
-    if(s.targetSampler)gl.DeleteSamplers(1,&s.targetSampler);
+    FreeSampler(s,s.linearSampler);
+    FreeSampler(s,s.targetSampler);
     if(s.program.id)gl.DeleteProgram(s.program.id);
     for(auto& variant:s.sceneProgram)if(variant.id)gl.DeleteProgram(variant.id);
     for(const auto program:s.smaa.program)if(program)gl.DeleteProgram(program);
