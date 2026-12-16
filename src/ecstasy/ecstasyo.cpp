@@ -1,4 +1,4 @@
-// OpenGL 3.3 core backend for Ecstasy.
+// OpenGL backend for Ecstasy: 3.3 core, or desktop 3.1 with fallbacks.
 //
 // Geometry is preprocessed on the CPU by the shared native transform
 // (ecstasynative.cpp), exactly as the Vulkan backend does, so every vertex
@@ -1925,6 +1925,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         // GL_VERSION starts with "major.minor" on desktop GL.
         int major=0,minor=0;
         std::sscanf(text(GL_VERSION),"%d.%d",&major,&minor);
+        if(major*10+minor<31)
+            throw std::runtime_error("OpenGL backend: OpenGL 3.1 or newer is required");
         if(major*10+minor<33)s.glslVersion="#version 140\n";
     }
 
