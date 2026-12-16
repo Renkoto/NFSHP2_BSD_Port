@@ -85,6 +85,7 @@ struct GLProcs {
     void (*ShaderSource)(unsigned int,int,const char*const*,const int*){};
     void (*CompileShader)(unsigned int){};
     void (*AttachShader)(unsigned int,unsigned int){};
+    void (*BindAttribLocation)(unsigned int,unsigned int,const char*){};
     void (*LinkProgram)(unsigned int){};
     void (*UseProgram)(unsigned int){};
     void (*GetShaderiv)(unsigned int,unsigned int,int*){};
@@ -165,7 +166,7 @@ struct GLProcs {
         bind(SamplerParameteri,"glSamplerParameteri");bind(SamplerParameterf,"glSamplerParameterf");
         bind(CreateProgram,"glCreateProgram");bind(DeleteProgram,"glDeleteProgram");
         bind(CreateShader,"glCreateShader");bind(DeleteShader,"glDeleteShader");bind(ShaderSource,"glShaderSource");
-        bind(CompileShader,"glCompileShader");bind(AttachShader,"glAttachShader");bind(LinkProgram,"glLinkProgram");
+        bind(CompileShader,"glCompileShader");bind(AttachShader,"glAttachShader");bind(BindAttribLocation,"glBindAttribLocation");bind(LinkProgram,"glLinkProgram");
         bind(UseProgram,"glUseProgram");bind(GetShaderiv,"glGetShaderiv");bind(GetShaderInfoLog,"glGetShaderInfoLog");
         bind(GetProgramiv,"glGetProgramiv");bind(GetProgramInfoLog,"glGetProgramInfoLog");
         bind(GetUniformLocation,"glGetUniformLocation");bind(Uniform1i,"glUniform1i");bind(Uniform1f,"glUniform1f");
@@ -640,6 +641,9 @@ bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
     }
     const auto id=gl.CreateProgram();
     gl.AttachShader(id,vertex);gl.AttachShader(id,fragment);
+    gl.BindAttribLocation(id,0,"vertexPosition");
+    gl.BindAttribLocation(id,1,"vertexTexture");
+    gl.BindAttribLocation(id,2,"vertexColor");
     gl.LinkProgram(id);
     gl.DeleteShader(vertex);gl.DeleteShader(fragment);
     int ok=0;gl.GetProgramiv(id,GL_LINK_STATUS,&ok);
