@@ -579,7 +579,7 @@ void SMAASeparatePS(float4 position,
 #endif
 )smaa";
 
-constexpr char smaaPreamble[]=R"smaa(#version 330 core
+constexpr char smaaPreamble[]=R"smaa(
 #define SMAA_GLSL_3 1
 uniform vec4 u_rt;
 uniform float u_threshold;

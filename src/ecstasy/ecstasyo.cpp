@@ -276,6 +276,8 @@ struct EcstasyOpenGLDevice::Storage {
     std::uint32_t anisotropy{1};
     float maxAnisotropy{1.0f};
     bool zeroToOne{};
+    // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
+    const char* glslVersion{"#version 330 core\n"};
     void* nativeWindow{};
     void* context{};
     void (*makeCurrent)(void* window,void* context){};
@@ -630,9 +632,9 @@ unsigned int CompileStage(GLProcs& gl,unsigned int type,const char* const* sourc
 bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
 {
     GLProcs& gl=s.gl;
-    const char* vertexSource[]={opengl::glVertexShader};
-    const char* fragmentSource[]={"#version 330 core\n",defines,opengl::glFragmentShader};
-    const auto vertex=CompileStage(gl,GL_VERTEX_SHADER,vertexSource,1);
+    const char* vertexSource[]={s.glslVersion,opengl::glVertexShader};
+    const char* fragmentSource[]={s.glslVersion,defines,opengl::glFragmentShader};
+    const auto vertex=CompileStage(gl,GL_VERTEX_SHADER,vertexSource,2);
     const auto fragment=CompileStage(gl,GL_FRAGMENT_SHADER,fragmentSource,3);
     if(!vertex || !fragment) {
         if(vertex)gl.DeleteShader(vertex);
@@ -1560,8 +1562,8 @@ bool BuildSmaa(Storage& s)
     (void)needsVs;
     for(int i=0;i<3;++i) {
         // The library exposes only the stage's half of its functions.
-        const std::string vs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_PS 0\n"+opengl::smaaLibrary+vertex[i];
-        const std::string fs=std::string(opengl::smaaPreamble)+"#define SMAA_INCLUDE_VS 0\n"+opengl::smaaLibrary+fragment[i];
+        const std::string vs=std::string(s.glslVersion)+opengl::smaaPreamble+"#define SMAA_INCLUDE_PS 0\n"+opengl::smaaLibrary+vertex[i];
+        const std::string fs=std::string(s.glslVersion)+opengl::smaaPreamble+"#define SMAA_INCLUDE_VS 0\n"+opengl::smaaLibrary+fragment[i];
         const char* vsSource=vs.c_str();
         const char* fsSource=fs.c_str();
         const auto v=CompileStage(gl,GL_VERTEX_SHADER,&vsSource,1);
@@ -1918,6 +1920,13 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     };
     std::fprintf(stderr,"[OpenGL] vendor=%s renderer=%s version=%s\n",
         text(GL_VENDOR),text(GL_RENDERER),text(GL_VERSION));
+
+    {
+        // GL_VERSION starts with "major.minor" on desktop GL.
+        int major=0,minor=0;
+        std::sscanf(text(GL_VERSION),"%d.%d",&major,&minor);
+        if(major*10+minor<33)s.glslVersion="#version 140\n";
+    }
 
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
     if(const char* skip=std::getenv("HP2_GL_SKIP")) {

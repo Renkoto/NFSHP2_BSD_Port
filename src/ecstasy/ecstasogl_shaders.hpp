@@ -9,7 +9,7 @@
 
 namespace hp2::opengl {
 
-[[maybe_unused]] constexpr char glVertexShader[]=R"glsl(#version 330 core
+[[maybe_unused]] constexpr char glVertexShader[]=R"glsl(
 
 in vec4 vertexPosition;
 in vec3 vertexTexture;
