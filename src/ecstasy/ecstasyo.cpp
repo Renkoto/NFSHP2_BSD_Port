@@ -324,6 +324,7 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
+    bool sceneProfile{}; // HP2_GL_SCENE_PROFILE=1: per-kind/target GPU draw breakdown
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
@@ -432,10 +433,14 @@ struct EcstasyOpenGLDevice::Storage {
     EcstasyVulkanFrameStatistics statistics{};
     // HP2_GL_DEBUG telemetry. Counts the exact GL work issued by the scene
     // loop so the submit/gather split can be attributed per draw.
+    // kind*16 + target (0 = scene, 7..14 = offscreen target); 191 is the
+    // frame boundary and is never printed.
+    static constexpr unsigned kSceneCategoryCount=192,kSceneCategoryEnd=191;
     struct GlFrameProfile {
         unsigned draws{}, fboBinds{}, textureBinds{}, samplerBinds{};
         unsigned uniformCalls{}, stateCalls{}, bufferUploads{};
         std::uint64_t uploadBytes{};
+        std::uint64_t categoryDraws[kSceneCategoryCount]{};
         double drawSubmitMs{};
         // Section breakdown of the draw loop (HP2_GL_DEBUG only).
         double textureMs{}, stateMs{}, uploadMs{}, drawCallMs{};
@@ -469,6 +474,20 @@ struct EcstasyOpenGLDevice::Storage {
         std::uint64_t windowFrames{};
         std::map<std::string,double> window;
     } marks;
+    // GPU timestamps at draw-category changes (HP2_GL_SCENE_PROFILE only).
+    // Consecutive draws of the same kind/target share one mark.
+    struct GpuCategoryMarks {
+        static constexpr unsigned kSlots=3,kMax=8192;
+        unsigned int queries[kSlots][kMax]{};
+        unsigned short categories[kSlots][kMax]{};
+        unsigned count[kSlots]{};
+        std::uint64_t frame[kSlots]{};
+        bool pending[kSlots]{};
+        bool created{};
+        int last[kSlots]{-1,-1,-1};
+        double window[kSceneCategoryCount]{};
+        std::uint64_t windowFrames{};
+    } categoryMarks;
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -2226,6 +2245,77 @@ void CollectGpuMarks(Storage& s)
     }
 }
 
+const char* SceneCategoryLabel(unsigned category)
+{
+    static char labels[Storage::kSceneCategoryCount][48]{};
+    static bool initialized=false;
+    if(!initialized) {
+        static constexpr const char* kinds[]={"flailer","solid","worldPoly","rtPoly","particle",
+            "mirror","worldStrip","rtStrip","solidRefl","screenFilter","solidSpec","screenPoly"};
+        static constexpr const char* targets[]={"scene","scene","scene","scene","scene","scene","scene",
+            "t7","t8","t9","t10","t11","t12","t13","t14"};
+        for(unsigned kind=0;kind<12;++kind)
+            for(unsigned target=0;target<15;++target)
+                std::snprintf(labels[kind*16+target],sizeof(labels[0]),"%s@%s",kinds[kind],targets[target]);
+        std::snprintf(labels[Storage::kSceneCategoryEnd],sizeof(labels[0]),"frame");
+        initialized=true;
+    }
+    return category<Storage::kSceneCategoryCount ? labels[category]:"?";
+}
+
+unsigned SceneCategory(const EcstasyDrawCommand& draw)
+{
+    unsigned kind=static_cast<unsigned>(draw.kind);
+    if(kind>=12)kind=11;
+    unsigned target=0;
+    if(draw.target && draw.target->id>=7 && draw.target->id<=14)
+        target=static_cast<unsigned>(draw.target->id);
+    return kind*16+target;
+}
+
+// Records a GPU timestamp whenever the draw category changes. Intervals are
+// attributed to the category of the preceding mark, so a category that is
+// interleaved with others still accumulates all of its GPU time.
+void GpuMarkCategory(Storage& s,unsigned category)
+{
+    if(!s.sceneProfile || !s.debug || !s.timerQuery || !s.gl.QueryCounter)return;
+    auto& m=s.categoryMarks;
+    const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuCategoryMarks::kSlots);
+    if(!m.created) {
+        for(auto& row:m.queries)s.gl.GenQueries(Storage::GpuCategoryMarks::kMax,row);
+        m.created=true;
+    }
+    if(m.frame[slot]!=s.frameNumber) {m.count[slot]=0;m.last[slot]=-1;m.frame[slot]=s.frameNumber;}
+    if(m.last[slot]==static_cast<int>(category))return;
+    if(m.count[slot]>=Storage::GpuCategoryMarks::kMax)return;
+    s.gl.QueryCounter(m.queries[slot][m.count[slot]],0x8E28); // GL_TIMESTAMP
+    m.categories[slot][m.count[slot]++]=static_cast<unsigned short>(category);
+    m.last[slot]=static_cast<int>(category);
+    m.pending[slot]=true;
+}
+
+// Folds finished category timestamps into the profile window without stalling.
+void CollectGpuCategoryMarks(Storage& s)
+{
+    if(!s.sceneProfile || !s.categoryMarks.created)return;
+    auto& m=s.categoryMarks;
+    for(unsigned slot=0;slot<Storage::GpuCategoryMarks::kSlots;++slot) {
+        if(!m.pending[slot] || m.frame[slot]==s.frameNumber || !m.count[slot])continue;
+        int available=0;
+        s.gl.GetQueryObjectiv(m.queries[slot][m.count[slot]-1],GL_QUERY_RESULT_AVAILABLE,&available);
+        if(!available)continue;
+        unsigned long long previous=0;
+        for(unsigned i=0;i<m.count[slot];++i) {
+            unsigned long long now=0;
+            s.gl.GetQueryObjectui64v(m.queries[slot][i],GL_QUERY_RESULT,&now);
+            if(i)m.window[m.categories[slot][i-1]]+=static_cast<double>(now-previous)*1.0e-6;
+            previous=now;
+        }
+        ++m.windowFrames;
+        m.pending[slot]=false;
+    }
+}
+
 // Collects the oldest finished GL_TIME_ELAPSED result without stalling.
 void CollectGpuTime(Storage& s)
 {
@@ -2309,6 +2399,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
+    const char* sceneProfile=std::getenv("HP2_GL_SCENE_PROFILE");
+    s.sceneProfile=sceneProfile && *sceneProfile && *sceneProfile!='0';
     if(s.debug && gl.DebugMessageCallback) {
         gl.Enable(kDebugOutput);
         gl.Enable(kDebugOutputSynchronous);
@@ -2432,6 +2524,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     if(s.zeroToOne)gl.ClipControl(0x8CA1,0x935F);
     CollectGpuTime(s);
     CollectGpuMarks(s);
+    CollectGpuCategoryMarks(s);
     GpuMark(s,"start");
     CollectDepthReadbacks(s);
     {
@@ -2538,6 +2631,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     auto renderPending=[&](PendingDraw& entry) {
         const auto& draw=*entry.draw;
         const auto& prep=entry.prep;
+
+        const unsigned category=SceneCategory(draw);
+        ++s.profile.categoryDraws[category];
+        if(s.sceneProfile)GpuMarkCategory(s,category);
 
         if(draw.target->id>=7 &&
            std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
@@ -2813,6 +2910,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         pendingIndices=0;
     };
 
+    if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
     for(const auto& draw:frame.Commands()) {
         if(IsPostProcessKind(draw.kind)) {
             if(s.skipPasses) {
@@ -2826,6 +2924,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             // The pass reads the scene as it stands, so everything prepared
             // before it must be drawn first.
             flushPending();
+            if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
             GpuMark(s,"draws");
             const char* const passLabel=draw.kind==EcstasyDrawKind::FogPass ? "fog":
                 draw.kind==EcstasyDrawKind::FocusMaskPass ? "focus":
@@ -2874,6 +2973,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(pending.size()>=kBlockDraws)flushPending();
     }
     flushPending();
+    if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
     GpuMark(s,"draws");
     CheckError(s,"scene draws");
 
@@ -2957,6 +3057,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         for(int i=0;i<7;++i)window.total.particleSkipArea[i]+=s.profile.particleSkipArea[i];
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
+        for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
+            window.total.categoryDraws[i]+=s.profile.categoryDraws[i];
         if((s.frameNumber%180u)==0u) {
             const double frames=static_cast<double>(window.frames);
             const double draws=static_cast<double>(window.total.draws);
@@ -2997,6 +3099,29 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                     std::fprintf(stderr," blend0x%08x=%.2f",top[i].second,top[i].first/f);
                 std::fprintf(stderr,"\n");
                 s.particleSkipBlend.clear();
+            }
+            if(s.sceneProfile) {
+                auto& m=s.categoryMarks;
+                const double cf=m.windowFrames ? static_cast<double>(m.windowFrames):frames;
+                std::vector<std::pair<double,unsigned>> top;
+                for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
+                    if(m.window[i]>0.0)top.emplace_back(m.window[i],i);
+                std::sort(top.rbegin(),top.rend());
+                if(top.empty())std::fprintf(stderr,"[OpenGL] scene unavailable\n");
+                else {
+                    std::fprintf(stderr,"[OpenGL] scene");
+                    double rest=0.0;
+                    for(std::size_t i=0;i<top.size();++i) {
+                        const unsigned category=top[i].second;
+                        if(i<12)std::fprintf(stderr," %s=%.2f/%.0f",SceneCategoryLabel(category),
+                            top[i].first/cf,static_cast<double>(window.total.categoryDraws[category])/frames);
+                        else rest+=top[i].first;
+                    }
+                    if(rest>0.0)std::fprintf(stderr," other=%.2f",rest/cf);
+                    std::fprintf(stderr,"\n");
+                }
+                for(auto& value:m.window)value=0.0;
+                s.categoryMarks.windowFrames=0;
             }
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
