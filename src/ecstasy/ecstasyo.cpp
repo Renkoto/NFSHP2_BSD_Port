@@ -435,7 +435,8 @@ struct EcstasyOpenGLDevice::Storage {
     // loop so the submit/gather split can be attributed per draw.
     // kind*16 + target (0 = scene, 7..14 = offscreen target); 191 is the
     // frame boundary and is never printed.
-    static constexpr unsigned kSceneCategoryCount=192,kSceneCategoryEnd=191;
+    static constexpr unsigned kSceneCategoryCount=200,kSceneCategoryEnd=191,
+        kCategoryParticleSetup=192,kCategoryParticleComposite=193;
     struct GlFrameProfile {
         unsigned draws{}, fboBinds{}, textureBinds{}, samplerBinds{};
         unsigned uniformCalls{}, stateCalls{}, bufferUploads{};
@@ -1918,6 +1919,8 @@ bool EnsureParticleLayer(Storage& s)
     return true;
 }
 
+void GpuMarkCategory(Storage& s,unsigned category);
+
 // Starts a layer run: refreshes the half-resolution depth if the scene depth
 // changed, then clears the layer. Returns false if the layer cannot be used.
 bool BeginParticleRun(Storage& s)
@@ -1925,6 +1928,7 @@ bool BeginParticleRun(Storage& s)
     if(!EnsureParticleLayer(s))return false;
     GLProcs& gl=s.gl;
     auto& layer=s.particle;
+    if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleSetup);
     if(layer.depthDirty) {
         gl.Disable(GL_SCISSOR_TEST);
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
@@ -1961,6 +1965,7 @@ bool BeginParticleRun(Storage& s)
     layer.bounds[2]=layer.bounds[3]=0;
     ++s.profile.particleRuns;
     InvalidateDrawState(s);
+    if(s.sceneProfile)GpuMarkCategory(s,static_cast<unsigned>(EcstasyDrawKind::ParticleGroup)*16u);
     return true;
 }
 
@@ -1975,6 +1980,7 @@ void EndParticleRun(Storage& s)
     const int x0=std::max(layer.bounds[0],0),y0=std::max(layer.bounds[1],0);
     const int x1=std::min(layer.bounds[2],static_cast<int>(s.width));
     const int y1=std::min(layer.bounds[3],static_cast<int>(s.height));
+    if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleComposite);
     if(x1>x0 && y1>y0) {
         gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
         gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
@@ -2258,6 +2264,8 @@ const char* SceneCategoryLabel(unsigned category)
             for(unsigned target=0;target<15;++target)
                 std::snprintf(labels[kind*16+target],sizeof(labels[0]),"%s@%s",kinds[kind],targets[target]);
         std::snprintf(labels[Storage::kSceneCategoryEnd],sizeof(labels[0]),"frame");
+        std::snprintf(labels[Storage::kCategoryParticleSetup],sizeof(labels[0]),"particleSetup");
+        std::snprintf(labels[Storage::kCategoryParticleComposite],sizeof(labels[0]),"particleComposite");
         initialized=true;
     }
     return category<Storage::kSceneCategoryCount ? labels[category]:"?";
