@@ -260,11 +260,13 @@ struct GlParticleLayer {
     unsigned int fbo{},colorTexture{},depthRenderbuffer{}; // half-resolution target
     unsigned int fullDepthTexture{},fullDepthFbo{};        // resolved copy of the scene depth
     unsigned int depthProgram{},compositeProgram{},emptyVao{};
-    int depthSampler{-1},layerSampler{-1},inverseSize{-1};
+    int depthSampler{-1},layerSampler{-1},inverseSize{-1},uvMax{-1},depthStep{-1};
     std::uint32_t width{},height{};
     bool programsTried{},failed{};
     bool active{};        // a run is being drawn into the layer
     bool depthDirty{true};// scene depth changed since the layer depth was built
+    int divisor{2};       // 2: half resolution, 4: quarter (sub-rectangle of the same texture)
+    int depthDivisor{};   // divisor the layer depth was last built for
     int bounds[4]{};      // union of the run's scissors (x0,y0,x1,y1), full resolution
 };
 
@@ -310,6 +312,7 @@ struct EcstasyOpenGLDevice::Storage {
     GlParticleLayer particle;
     bool particleHalf{}; // HP2_GL_PARTICLE_SCALE=0.5
     double particleMinArea{3.0}; // screens of particles that justify a layer run
+    double particleQuarterArea{}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
@@ -452,7 +455,7 @@ struct EcstasyOpenGLDevice::Storage {
         // Draws whose blend reads destination alpha.
         unsigned dstAlphaBlends{};
         unsigned particleRuns{},particleHalfDraws{},particleDepthPasses{};
-        double particleHalfArea{};
+        double particleHalfArea{},particleQuarterArea{};
         double particleSkipArea[7]{}; // 1 target, 2 depth write, 3 texture fn, 4 blend, 5 rect, 6 small run
     };
     struct GlProfileWindow {
@@ -1797,19 +1800,22 @@ bool BuildParticleLayerPrograms(Storage& s)
         "}\n";
     static const char* const depthFragment=
         "uniform sampler2D u_depth;\n"
+        "uniform int u_step;\n"
         "out vec4 o_color;\n"
         "void main(){\n"
-        "    ivec2 p=ivec2(gl_FragCoord.xy)*2;\n"
-        "    float d=min(min(texelFetch(u_depth,p,0).r,texelFetch(u_depth,p+ivec2(1,0),0).r),\n"
-        "                min(texelFetch(u_depth,p+ivec2(0,1),0).r,texelFetch(u_depth,p+ivec2(1,1),0).r));\n"
+        "    ivec2 p=ivec2(gl_FragCoord.xy)*u_step;\n"
+        "    float d=1.0;\n"
+        "    for(int y=0;y<u_step;++y)\n"
+        "        for(int x=0;x<u_step;++x)d=min(d,texelFetch(u_depth,p+ivec2(x,y),0).r);\n"
         "    gl_FragDepth=d;\n"
         "    o_color=vec4(0.0);\n"
         "}\n";
     static const char* const compositeFragment=
         "uniform sampler2D u_layer;\n"
         "uniform vec2 u_inverseSize;\n"
+        "uniform vec2 u_uvMax;\n"
         "out vec4 o_color;\n"
-        "void main(){ o_color=texture(u_layer,gl_FragCoord.xy*u_inverseSize); }\n";
+        "void main(){ o_color=texture(u_layer,min(gl_FragCoord.xy*u_inverseSize,u_uvMax)); }\n";
     const auto link=[&](const char* fragment) -> unsigned int {
         const char* vs[]={s.glslVersion,vertex};
         const char* fs[]={s.glslVersion,fragment};
@@ -1844,6 +1850,8 @@ bool BuildParticleLayerPrograms(Storage& s)
     layer.depthSampler=gl.GetUniformLocation(layer.depthProgram,"u_depth");
     layer.layerSampler=gl.GetUniformLocation(layer.compositeProgram,"u_layer");
     layer.inverseSize=gl.GetUniformLocation(layer.compositeProgram,"u_inverseSize");
+    layer.uvMax=gl.GetUniformLocation(layer.compositeProgram,"u_uvMax");
+    layer.depthStep=gl.GetUniformLocation(layer.depthProgram,"u_step");
     gl.UseProgram(layer.depthProgram);gl.Uniform1i(layer.depthSampler,6);
     gl.UseProgram(layer.compositeProgram);gl.Uniform1i(layer.layerSampler,5);
     s.activeProgram=0;
@@ -1923,20 +1931,21 @@ void GpuMarkCategory(Storage& s,unsigned category);
 
 // Starts a layer run: refreshes the half-resolution depth if the scene depth
 // changed, then clears the layer. Returns false if the layer cannot be used.
-bool BeginParticleRun(Storage& s)
+bool BeginParticleRun(Storage& s,int divisor)
 {
     if(!EnsureParticleLayer(s))return false;
     GLProcs& gl=s.gl;
     auto& layer=s.particle;
     if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleSetup);
-    if(layer.depthDirty) {
+    layer.divisor=divisor;
+    if(layer.depthDirty || layer.depthDivisor!=divisor) {
         gl.Disable(GL_SCISSOR_TEST);
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,layer.fullDepthFbo);
         gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
             0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_DEPTH_BUFFER_BIT,GL_NEAREST);
         gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo);
-        gl.Viewport(0,0,static_cast<int>(layer.width),static_cast<int>(layer.height));
+        gl.Viewport(0,0,static_cast<int>(s.width)/divisor,static_cast<int>(s.height)/divisor);
         gl.DepthRange(0.0,1.0);
         gl.Disable(GL_BLEND);
         gl.Enable(GL_DEPTH_TEST);
@@ -1947,12 +1956,14 @@ bool BeginParticleRun(Storage& s)
         gl.BindTexture(GL_TEXTURE_2D,layer.fullDepthTexture);
         BindSamplerUnit(s,6,layer.fullDepthTexture,s.linearSampler);
         gl.UseProgram(layer.depthProgram);
+        gl.Uniform1i(layer.depthStep,divisor);
         gl.BindVertexArray(layer.emptyVao);
         gl.DrawArrays(GL_TRIANGLES,0,3);
         gl.ColorMask(1,1,1,1);
         gl.DepthFunc(GL_LEQUAL);
         gl.ActiveTexture(GL_TEXTURE0);
         layer.depthDirty=false;
+        layer.depthDivisor=divisor;
         ++s.profile.particleDepthPasses;
     }
     gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo);
@@ -1996,7 +2007,11 @@ void EndParticleRun(Storage& s)
         gl.BindTexture(GL_TEXTURE_2D,layer.colorTexture);
         BindSamplerUnit(s,5,layer.colorTexture,s.linearSampler);
         gl.UseProgram(layer.compositeProgram);
-        gl.Uniform2f(layer.inverseSize,1.0f/static_cast<float>(s.width),1.0f/static_cast<float>(s.height));
+        // The layer texture is half size; a quarter run uses its lower-left quarter.
+        const float scale=layer.divisor==4 ? 0.5f:1.0f;
+        gl.Uniform2f(layer.inverseSize,scale/static_cast<float>(s.width),scale/static_cast<float>(s.height));
+        gl.Uniform2f(layer.uvMax,(static_cast<float>(s.width/layer.divisor)-0.5f)/static_cast<float>(layer.width),
+            (static_cast<float>(s.height/layer.divisor)-0.5f)/static_cast<float>(layer.height));
         gl.BindVertexArray(layer.emptyVao);
         gl.DrawArrays(GL_TRIANGLES,0,3);
         gl.ActiveTexture(GL_TEXTURE0);
@@ -2398,6 +2413,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleHalf=std::atof(scale)>0.0 && std::atof(scale)<=0.5;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIN_AREA"))
         s.particleMinArea=std::max(0.0,std::atof(area));
+    if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
+        s.particleQuarterArea=std::max(0.0,std::atof(area));
 
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
     if(const char* skip=std::getenv("HP2_GL_SKIP")) {
@@ -2622,7 +2639,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         std::uint32_t width{},height{};
         std::uint32_t vertexStart{},indexStart{},indexCount{};
         bool lineTopology{};
-        bool half{}; // drawn into the half-resolution particle layer
+        unsigned char div{}; // 0: normal, 2/4: drawn into the particle layer at 1/div size
         EcstasyNativeDraw prep;
     };
     // Per-draw clocks only run under HP2_GL_DEBUG; a clock read costs about
@@ -2661,8 +2678,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             }
             InvalidateDrawState(s);
         }
-        bool half=entry.half;
-        if(half && !s.particle.active)half=BeginParticleRun(s);
+        bool half=entry.div!=0;
+        if(half && !s.particle.active)half=BeginParticleRun(s,entry.div);
         if(!half && s.particle.active)EndParticleRun(s);
         // Any other scene draw may write depth; the layer depth is rebuilt lazily.
         if(!half && s.particleHalf && prep.depthWrite && draw.target->id<7)s.particle.depthDirty=true;
@@ -2688,9 +2705,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const auto& scissorRect=prep.scissor;
         if(!(scissorRect[2]>0 && scissorRect[3]>0))return; // empty scissor rejects everything, as in Vulkan
         if(half) {
-            // Eligibility guarantees even rectangles, so halving is exact.
-            ApplyCachedViewport(s,vx/2,vy/2,vw/2,vh/2);
-            const int halfScissor[4]={scissorRect[0]/2,scissorRect[1]/2,scissorRect[2]/2,scissorRect[3]/2};
+            // Run marking guarantees rectangles divisible by the divisor.
+            const int div=s.particle.divisor;
+            ApplyCachedViewport(s,vx/div,vy/div,vw/div,vh/div);
+            const int halfScissor[4]={scissorRect[0]/div,scissorRect[1]/div,scissorRect[2]/div,scissorRect[3]/div};
             ApplyCachedScissor(s,halfScissor);
             auto& bounds=s.particle.bounds;
             bounds[0]=std::min(bounds[0],static_cast<int>(scissorRect[0]));
@@ -2871,8 +2889,16 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                     area+=ParticleQuadScreens(pending[j].prep.vertices,quads);
                 }
                 if(area>=s.particleMinArea) {
-                    for(std::size_t k=i;k<j;++k)pending[k].half=true;
-                    s.profile.particleHalfArea+=area;
+                    // Very large runs may drop to quarter resolution when every
+                    // rectangle (and the scene) divides by four.
+                    bool quarter=s.particleQuarterArea>0.0 && area>=s.particleQuarterArea &&
+                        s.width%4==0 && s.height%4==0;
+                    for(std::size_t k=i;quarter && k<j;++k)
+                        for(int c=0;c<4;++c)
+                            if((static_cast<int>(pending[k].prep.viewport[c])&3) ||
+                               (static_cast<int>(pending[k].prep.scissor[c])&3))quarter=false;
+                    for(std::size_t k=i;k<j;++k)pending[k].div=quarter ? 4:2;
+                    (quarter ? s.profile.particleQuarterArea:s.profile.particleHalfArea)+=area;
                 } else s.profile.particleSkipArea[6]+=area; // run too small for a layer
                 i=j;
             }
@@ -3062,6 +3088,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.dstAlphaBlends+=s.profile.dstAlphaBlends;
         window.total.particleRuns+=s.profile.particleRuns;
         window.total.particleHalfArea+=s.profile.particleHalfArea;
+        window.total.particleQuarterArea+=s.profile.particleQuarterArea;
         for(int i=0;i<7;++i)window.total.particleSkipArea[i]+=s.profile.particleSkipArea[i];
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
@@ -3096,8 +3123,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleDepthPasses)/frames);
             if(s.particleHalf) {
                 const double f=frames;
-                std::fprintf(stderr,"[OpenGL] particles half=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
-                    window.total.particleHalfArea/f,window.total.particleSkipArea[1]/f,window.total.particleSkipArea[2]/f,
+                std::fprintf(stderr,"[OpenGL] particles half=%.2f quarter=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
+                    window.total.particleHalfArea/f,window.total.particleQuarterArea/f,window.total.particleSkipArea[1]/f,window.total.particleSkipArea[2]/f,
                     window.total.particleSkipArea[3]/f,window.total.particleSkipArea[4]/f,window.total.particleSkipArea[5]/f,
                     window.total.particleSkipArea[6]/f);
                 std::vector<std::pair<double,std::uint32_t>> top;
