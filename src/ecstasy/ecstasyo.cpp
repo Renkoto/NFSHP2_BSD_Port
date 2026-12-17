@@ -310,9 +310,9 @@ struct EcstasyOpenGLDevice::Storage {
     bool timerQuery{}; // GL 3.3 / ARB_timer_query
     int glVersion{};   // major*10+minor
     GlParticleLayer particle;
-    bool particleHalf{}; // HP2_GL_PARTICLE_SCALE=0.5
+    bool particleHalf{true}; // large particle runs at reduced resolution; HP2_GL_PARTICLE_SCALE=0 disables
     double particleMinArea{3.0}; // screens of particles that justify a layer run
-    double particleQuarterArea{}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
+    double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
@@ -2408,7 +2408,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.samplerObjects=s.glVersion>=33 && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy;
         s.timerQuery=s.glVersion>=33 && gl.GetQueryObjectui64v && !s.legacy;
     }
-    // Opt-in: large translucent particle runs are drawn at half resolution.
+    // On by default: large translucent particle runs are drawn at half (or,
+    // when very large, quarter) resolution. HP2_GL_PARTICLE_SCALE=0 turns it off.
     if(const char* scale=std::getenv("HP2_GL_PARTICLE_SCALE"))
         s.particleHalf=std::atof(scale)>0.0 && std::atof(scale)<=0.5;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIN_AREA"))
