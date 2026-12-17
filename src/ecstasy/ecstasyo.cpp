@@ -419,6 +419,10 @@ struct EcstasyOpenGLDevice::Storage {
         double drawSubmitMs{};
         // Section breakdown of the draw loop (HP2_GL_DEBUG only).
         double textureMs{}, stateMs{}, uploadMs{}, drawCallMs{};
+        // Particle quad area (each quad clamped to the screen) in screen areas;
+        // 1.0 means the particles alone cover the whole screen once.
+        double particleOverdraw{};
+        unsigned particleQuads{};
     };
     struct GlProfileWindow {
         std::uint64_t frames{};
@@ -2349,6 +2353,20 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(profiling)s.profile.stateMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-stateStart).count();
 
+        if(s.debug && draw.kind==EcstasyDrawKind::ParticleGroup) {
+            // Overdraw estimate: shoelace area of every quad in clip space
+            // (the full viewport is 4 units^2), each capped at the screen.
+            const auto& v=prep.vertices;
+            for(std::size_t q=0;q+3<v.size();q+=4) {
+                const auto& a=v[q].position;const auto& b=v[q+1].position;
+                const auto& c=v[q+2].position;const auto& d=v[q+3].position;
+                // Vertex order is 0,1,2,3 with triangles (0,1,2) and (1,3,2).
+                const double area=0.5*(std::fabs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))+
+                    std::fabs((d[0]-b[0])*(c[1]-b[1])-(c[0]-b[0])*(d[1]-b[1])));
+                s.profile.particleOverdraw+=std::min(area/4.0,1.0);
+                ++s.profile.particleQuads;
+            }
+        }
         const auto drawCallStart=profileNow();
         const bool keepOpaqueAlpha=!s.textureSwizzle && draw.target->id==14;
         if(keepOpaqueAlpha)gl.ColorMask(1,1,1,0);
@@ -2575,6 +2593,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.stateMs+=s.profile.stateMs;
         window.total.uploadMs+=s.profile.uploadMs;
         window.total.drawCallMs+=s.profile.drawCallMs;
+        window.total.particleOverdraw+=s.profile.particleOverdraw;
+        window.total.particleQuads+=s.profile.particleQuads;
         if((s.frameNumber%180u)==0u) {
             const double frames=static_cast<double>(window.frames);
             const double draws=static_cast<double>(window.total.draws);
@@ -2582,7 +2602,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 "[OpenGL] profile frames=%.0f draws/frame=%.1f fbo/frame=%.1f tex/frame=%.1f "
                 "sampler/frame=%.1f uniform/frame=%.1f state/frame=%.1f uploads/frame=%.1f "
                 "bytes/frame=%.0f drawMs/frame=%.2f perDrawUs=%.2f gatherMs=%.2f submitMs=%.2f "
-                "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f\n",
+                "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f "
+                "particleQuads/frame=%.1f particleOverdraw=%.2f\n",
                 frames,draws/frames,static_cast<double>(window.total.fboBinds)/frames,
                 static_cast<double>(window.total.textureBinds)/frames,
                 static_cast<double>(window.total.samplerBinds)/frames,
@@ -2594,7 +2615,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 draws>0.0 ? window.total.drawSubmitMs*1000.0/draws : 0.0,
                 s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
                 window.total.textureMs/frames,window.total.stateMs/frames,
-                window.total.uploadMs/frames,window.total.drawCallMs/frames);
+                window.total.uploadMs/frames,window.total.drawCallMs/frames,
+                static_cast<double>(window.total.particleQuads)/frames,window.total.particleOverdraw/frames);
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
