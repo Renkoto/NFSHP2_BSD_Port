@@ -707,6 +707,25 @@ bool BuildProgram(Storage& s,const char* defines,GlProgram& p)
     return true;
 }
 
+// Overdraw estimate for a particle draw: shoelace area of every quad in clip
+// space (the full viewport is 4 units^2), each capped at one screen.
+template<class Vertices>
+double ParticleQuadScreens(const Vertices& v,unsigned& quads)
+{
+    double total=0.0;
+    quads=0;
+    for(std::size_t q=0;q+3<v.size();q+=4) {
+        const auto& a=v[q].position;const auto& b=v[q+1].position;
+        const auto& c=v[q+2].position;const auto& d=v[q+3].position;
+        // Vertex order is 0,1,2,3 with triangles (0,1,2) and (1,3,2).
+        const double area=0.5*(std::fabs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))+
+            std::fabs((d[0]-b[0])*(c[1]-b[1])-(c[0]-b[0])*(d[1]-b[1])));
+        total+=std::min(area/4.0,1.0);
+        ++quads;
+    }
+    return total;
+}
+
 // Variant index: textured? * alpha test? * minification class (0 authored
 // LOD, 1 PC UI, 2 hardware LOD). Untextured draws ignore the class.
 // `special` selects the general shader (linear colour, Q-scale, glyph bounds,
@@ -2360,18 +2379,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             std::chrono::steady_clock::now()-stateStart).count();
 
         if(s.debug && draw.kind==EcstasyDrawKind::ParticleGroup) {
-            // Overdraw estimate: shoelace area of every quad in clip space
-            // (the full viewport is 4 units^2), each capped at the screen.
-            const auto& v=prep.vertices;
-            for(std::size_t q=0;q+3<v.size();q+=4) {
-                const auto& a=v[q].position;const auto& b=v[q+1].position;
-                const auto& c=v[q+2].position;const auto& d=v[q+3].position;
-                // Vertex order is 0,1,2,3 with triangles (0,1,2) and (1,3,2).
-                const double area=0.5*(std::fabs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))+
-                    std::fabs((d[0]-b[0])*(c[1]-b[1])-(c[0]-b[0])*(d[1]-b[1])));
-                s.profile.particleOverdraw+=std::min(area/4.0,1.0);
-                ++s.profile.particleQuads;
-            }
+            unsigned quads=0;
+            s.profile.particleOverdraw+=ParticleQuadScreens(prep.vertices,quads);
+            s.profile.particleQuads+=quads;
         }
         const auto drawCallStart=profileNow();
         const bool keepOpaqueAlpha=!s.textureSwizzle && draw.target->id==14;
