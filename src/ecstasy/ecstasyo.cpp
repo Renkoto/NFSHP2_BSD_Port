@@ -426,6 +426,9 @@ struct EcstasyOpenGLDevice::Storage {
         // 1.0 means the particles alone cover the whole screen once.
         double particleOverdraw{};
         unsigned particleQuads{};
+        // Draws whose blend reads destination alpha, and particle draws that
+        // HP2_GL_PARTICLE_DISCARD could apply to (counted even when it is off).
+        unsigned dstAlphaBlends{},discardEligible{};
     };
     struct GlProfileWindow {
         std::uint64_t frames{};
@@ -2298,6 +2301,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         else return; // empty scissor rejects everything, as in Vulkan
 
         const auto blend=DecodeBlend(prep.blend);
+        if(profiling && blend.enable &&
+           (blend.source==GL_DST_ALPHA || blend.source==GL_ONE_MINUS_DST_ALPHA ||
+            blend.destination==GL_DST_ALPHA || blend.destination==GL_ONE_MINUS_DST_ALPHA))
+            ++s.profile.dstAlphaBlends;
         ApplyCachedBlend(s,blend,prep.blendConstant);
 
         const bool solid=draw.kind==EcstasyDrawKind::SolidStrip ||
@@ -2326,11 +2333,14 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const bool sceneFunction=prep.textureFunction<4;
         const bool texturedDraw=!untextured;
         int alphaTest=prep.alphaTest;
-        if(alphaTest==0 && s.particleDiscard && draw.kind==EcstasyDrawKind::ParticleGroup && texturedDraw &&
+        if(alphaTest==0 && draw.kind==EcstasyDrawKind::ParticleGroup && texturedDraw &&
            !draw.sampledTarget && !prep.depthWrite && draw.target->id<7 && blend.enable &&
            blend.equation==GL_FUNC_ADD && blend.source==GL_SRC_ALPHA &&
-           (blend.destination==GL_ONE_MINUS_SRC_ALPHA || blend.destination==GL_ONE))
-            alphaTest=1; // alpha 0 contributes nothing to RGB under these factors
+           (blend.destination==GL_ONE_MINUS_SRC_ALPHA || blend.destination==GL_ONE)) {
+            // alpha 0 contributes nothing to RGB under these factors
+            if(profiling)++s.profile.discardEligible;
+            if(s.particleDiscard)alphaTest=1;
+        }
         int variant=-1;
         if(sceneFunction && s.sceneProgram[0].valid) {
             const float qScaleValue=draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale;
@@ -2605,6 +2615,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.drawCallMs+=s.profile.drawCallMs;
         window.total.particleOverdraw+=s.profile.particleOverdraw;
         window.total.particleQuads+=s.profile.particleQuads;
+        window.total.dstAlphaBlends+=s.profile.dstAlphaBlends;
+        window.total.discardEligible+=s.profile.discardEligible;
         if((s.frameNumber%180u)==0u) {
             const double frames=static_cast<double>(window.frames);
             const double draws=static_cast<double>(window.total.draws);
@@ -2613,7 +2625,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 "sampler/frame=%.1f uniform/frame=%.1f state/frame=%.1f uploads/frame=%.1f "
                 "bytes/frame=%.0f drawMs/frame=%.2f perDrawUs=%.2f gatherMs=%.2f submitMs=%.2f "
                 "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f "
-                "particleQuads/frame=%.1f particleOverdraw=%.2f\n",
+                "particleQuads/frame=%.1f particleOverdraw=%.2f dstAlphaBlends/frame=%.1f discardEligible/frame=%.1f\n",
                 frames,draws/frames,static_cast<double>(window.total.fboBinds)/frames,
                 static_cast<double>(window.total.textureBinds)/frames,
                 static_cast<double>(window.total.samplerBinds)/frames,
@@ -2626,7 +2638,9 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 s.statistics.gatherMilliseconds,s.statistics.recordSubmitMilliseconds,
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames,
-                static_cast<double>(window.total.particleQuads)/frames,window.total.particleOverdraw/frames);
+                static_cast<double>(window.total.particleQuads)/frames,window.total.particleOverdraw/frames,
+                static_cast<double>(window.total.dstAlphaBlends)/frames,
+                static_cast<double>(window.total.discardEligible)/frames);
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
