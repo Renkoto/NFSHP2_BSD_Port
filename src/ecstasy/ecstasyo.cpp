@@ -465,6 +465,12 @@ struct EcstasyOpenGLDevice::Storage {
     GlFrameProfile profile{};
     std::map<std::uint32_t,double> particleSkipBlend; // blend word -> overdraw kept at full resolution (window)
     GlProfileWindow profileWindow{};
+    // Offscreen target usage per profile window (index = target id, 7..15).
+    struct TargetUsage {
+        std::uint64_t frames{},draws{};
+        int width{},height{};
+        unsigned sizeChanges{};
+    } targetUsage[16]{};
     // GPU stage timestamps (HP2_GL_DEBUG only): marks[slot][i] is the GPU time
     // at which the stage named labels[slot][i] finished.
     struct GpuMarks {
@@ -2662,6 +2668,16 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         ++s.profile.categoryDraws[category];
         if(s.sceneProfile)GpuMarkCategory(s,category);
 
+        if(draw.target->id>=7 && draw.target->id<16) {
+            auto& usage=s.targetUsage[draw.target->id];
+            ++usage.draws;
+            if(std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
+                ++usage.frames;
+                const int w=static_cast<int>(draw.target->width),h=static_cast<int>(draw.target->height);
+                if((usage.width!=w || usage.height!=h) && usage.width)++usage.sizeChanges;
+                usage.width=w;usage.height=h;
+            }
+        }
         if(draw.target->id>=7 &&
            std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
             clearedTargets.push_back(draw.target->id);
@@ -3135,6 +3151,20 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                     std::fprintf(stderr," blend0x%08x=%.2f",top[i].second,top[i].first/f);
                 std::fprintf(stderr,"\n");
                 s.particleSkipBlend.clear();
+            }
+            {
+                bool any=false;
+                for(unsigned id=7;id<16;++id) {
+                    const auto& u=s.targetUsage[id];
+                    if(!u.frames)continue;
+                    std::fprintf(stderr,any ? " t%u=%dx%d redraw=%.2f draws/redraw=%.1f resize=%u":
+                        "[OpenGL] targets t%u=%dx%d redraw=%.2f draws/redraw=%.1f resize=%u",
+                        id,u.width,u.height,static_cast<double>(u.frames)/frames,
+                        static_cast<double>(u.draws)/static_cast<double>(u.frames),u.sizeChanges);
+                    any=true;
+                }
+                if(any)std::fprintf(stderr,"\n");
+                for(auto& u:s.targetUsage)u=Storage::TargetUsage{};
             }
             if(s.sceneProfile) {
                 auto& m=s.categoryMarks;
