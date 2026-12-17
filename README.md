@@ -4,7 +4,7 @@ Experimental port of the PlayStation 2 version of *Need for Speed: Hot Pursuit 2
 
 ## Platform
 
-This port primarly targets FreeBSD 14.1 and later. It requires a GPU with Vulkan 1.1+ or OpenGL 3.3 core support.
+This port primarly targets FreeBSD 14.1 and later. It requires a GPU with Vulkan 1.1+ or desktop OpenGL 3.1+ support (3.3 core is preferred.)
 
 Both graphics backends are built by default. The renderer is chosen at run time: `auto` (the default) tries Vulkan first and falls back to OpenGL if Vulkan cannot be initialised. Force one with `--renderer vulkan` or `--renderer gl`, or set `renderer=auto|vulkan|gl` in `settings.ini`.
 

@@ -9,11 +9,11 @@
 
 namespace hp2::opengl {
 
-[[maybe_unused]] constexpr char glVertexShader[]=R"glsl(#version 330 core
+[[maybe_unused]] constexpr char glVertexShader[]=R"glsl(
 
-layout(location = 0) in vec4 vertexPosition;
-layout(location = 1) in vec3 vertexTexture;
-layout(location = 2) in vec4 vertexColor;
+in vec4 vertexPosition;
+in vec3 vertexTexture;
+in vec4 vertexColor;
 
 out vec3 uvq;
 out vec4 color;
