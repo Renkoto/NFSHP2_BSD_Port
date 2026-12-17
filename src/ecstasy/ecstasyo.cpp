@@ -446,12 +446,15 @@ struct EcstasyOpenGLDevice::Storage {
         // Draws whose blend reads destination alpha.
         unsigned dstAlphaBlends{};
         unsigned particleRuns{},particleHalfDraws{},particleDepthPasses{};
+        double particleHalfArea{};
+        double particleSkipArea[7]{}; // 1 target, 2 depth write, 3 texture fn, 4 blend, 5 rect, 6 small run
     };
     struct GlProfileWindow {
         std::uint64_t frames{};
         GlFrameProfile total{};
     };
     GlFrameProfile profile{};
+    std::map<std::uint32_t,double> particleSkipBlend; // blend word -> overdraw kept at full resolution (window)
     GlProfileWindow profileWindow{};
     // GPU stage timestamps (HP2_GL_DEBUG only): marks[slot][i] is the GPU time
     // at which the stage named labels[slot][i] finished.
@@ -2724,21 +2727,37 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             ++kept;
         }
         pending.resize(kept);
+        // Why a particle draw cannot use the half-resolution layer (0 = it can).
+        const auto skipReason=[&](const PendingDraw& e) {
+            const auto& d=*e.draw;const auto& p=e.prep;
+            if(d.kind!=EcstasyDrawKind::ParticleGroup)return -1;
+            if(e.lineTopology || d.sampledTarget || !d.target || d.target->id>=7 ||
+               e.fbo!=s.scene.fbo || !s.scene.complete)return 1; // other target
+            if(p.depthWrite)return 2;
+            if(p.textureFunction>=4)return 3;
+            const auto b=DecodeBlend(p.blend);
+            if(!b.enable || b.equation!=GL_FUNC_ADD || b.source!=GL_SRC_ALPHA ||
+               (b.destination!=GL_ONE_MINUS_SRC_ALPHA && b.destination!=GL_ONE))return 4;
+            for(int i=0;i<4;++i)
+                if((static_cast<int>(p.viewport[i])&1) || (static_cast<int>(p.scissor[i])&1))return 5;
+            return p.scissor[2]>0 && p.scissor[3]>0 ? 0:5;
+        };
+        if(s.debug && s.particleHalf) {
+            // Overdraw that stays at full resolution, by reason; the blend
+            // words of reason 4 are what a wider layer would have to handle.
+            for(const auto& e:pending) {
+                const int reason=skipReason(e);
+                if(reason<=0)continue;
+                unsigned quads=0;
+                const double area=ParticleQuadScreens(e.prep.vertices,quads);
+                s.profile.particleSkipArea[reason]+=area;
+                if(reason==4)s.particleSkipBlend[e.prep.blend]+=area;
+            }
+        }
         if(s.particleHalf && !s.particle.failed) {
             // A run is a stretch of consecutive eligible particle draws; it
             // is only worth a layer when its overdraw pays for the composite.
-            const auto eligible=[&](const PendingDraw& e) {
-                const auto& d=*e.draw;const auto& p=e.prep;
-                if(d.kind!=EcstasyDrawKind::ParticleGroup || e.lineTopology || d.sampledTarget ||
-                   !d.target || d.target->id>=7 || p.depthWrite || p.textureFunction>=4 ||
-                   e.fbo!=s.scene.fbo || !s.scene.complete)return false;
-                const auto b=DecodeBlend(p.blend);
-                if(!b.enable || b.equation!=GL_FUNC_ADD || b.source!=GL_SRC_ALPHA ||
-                   (b.destination!=GL_ONE_MINUS_SRC_ALPHA && b.destination!=GL_ONE))return false;
-                for(int i=0;i<4;++i)
-                    if((static_cast<int>(p.viewport[i])&1) || (static_cast<int>(p.scissor[i])&1))return false;
-                return p.scissor[2]>0 && p.scissor[3]>0;
-            };
+            const auto eligible=[&](const PendingDraw& e) {return skipReason(e)==0;};
             for(std::size_t i=0;i<pending.size();) {
                 if(!eligible(pending[i])) {++i;continue;}
                 std::size_t j=i;double area=0.0;
@@ -2746,8 +2765,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                     unsigned quads=0;
                     area+=ParticleQuadScreens(pending[j].prep.vertices,quads);
                 }
-                if(area>=s.particleMinArea)
+                if(area>=s.particleMinArea) {
                     for(std::size_t k=i;k<j;++k)pending[k].half=true;
+                    s.profile.particleHalfArea+=area;
+                } else s.profile.particleSkipArea[6]+=area; // run too small for a layer
                 i=j;
             }
         }
@@ -2932,6 +2953,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.particleQuads+=s.profile.particleQuads;
         window.total.dstAlphaBlends+=s.profile.dstAlphaBlends;
         window.total.particleRuns+=s.profile.particleRuns;
+        window.total.particleHalfArea+=s.profile.particleHalfArea;
+        for(int i=0;i<7;++i)window.total.particleSkipArea[i]+=s.profile.particleSkipArea[i];
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
         if((s.frameNumber%180u)==0u) {
@@ -2961,6 +2984,20 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
+            if(s.particleHalf) {
+                const double f=frames;
+                std::fprintf(stderr,"[OpenGL] particles half=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
+                    window.total.particleHalfArea/f,window.total.particleSkipArea[1]/f,window.total.particleSkipArea[2]/f,
+                    window.total.particleSkipArea[3]/f,window.total.particleSkipArea[4]/f,window.total.particleSkipArea[5]/f,
+                    window.total.particleSkipArea[6]/f);
+                std::vector<std::pair<double,std::uint32_t>> top;
+                for(const auto& [word,area]:s.particleSkipBlend)top.emplace_back(area,word);
+                std::sort(top.rbegin(),top.rend());
+                for(std::size_t i=0;i<top.size() && i<3;++i)
+                    std::fprintf(stderr," blend0x%08x=%.2f",top[i].second,top[i].first/f);
+                std::fprintf(stderr,"\n");
+                s.particleSkipBlend.clear();
+            }
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
