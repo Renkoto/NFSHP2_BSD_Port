@@ -279,9 +279,6 @@ struct EcstasyOpenGLDevice::Storage {
     bool zeroToOne{};
     // glDrawElementsBaseVertex is missing on plain GL 3.1; indices are rebased on the CPU then.
     bool baseVertex{};
-    // HP2_GL_PARTICLE_DISCARD=1: discard fully transparent particle texels. Not bit-identical:
-    // the framebuffer alpha of those pixels is no longer overwritten with 0.
-    bool particleDiscard{};
     bool textureSwizzle{}; // GL 3.3 / ARB_texture_swizzle; else alpha of target 14 is kept at 1 by a colour mask
     // GL 3.3 / ARB_sampler_objects. Without them a "sampler" is an index into
     // softSamplers and its state is written into the texture's own parameters.
@@ -426,9 +423,8 @@ struct EcstasyOpenGLDevice::Storage {
         // 1.0 means the particles alone cover the whole screen once.
         double particleOverdraw{};
         unsigned particleQuads{};
-        // Draws whose blend reads destination alpha, and particle draws that
-        // HP2_GL_PARTICLE_DISCARD could apply to (counted even when it is off).
-        unsigned dstAlphaBlends{},discardEligible{};
+        // Draws whose blend reads destination alpha.
+        unsigned dstAlphaBlends{};
     };
     struct GlProfileWindow {
         std::uint64_t frames{};
@@ -2017,7 +2013,6 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         if(major*10+minor<33)s.glslVersion="#version 140\n";
         s.baseVertex=gl.DrawElementsBaseVertex!=nullptr;
         // HP2_GL_LEGACY=1 forces the plain GL 3.1 fallbacks for testing on newer drivers.
-        if(const char* discard=std::getenv("HP2_GL_PARTICLE_DISCARD"))s.particleDiscard=*discard && *discard!='0';
         const char* legacy=std::getenv("HP2_GL_LEGACY");
         s.legacy=legacy && *legacy && *legacy!='0';
         if(s.legacy)s.baseVertex=false;
@@ -2332,27 +2327,18 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         // texture paths); post-process functions stay on the uber program.
         const bool sceneFunction=prep.textureFunction<4;
         const bool texturedDraw=!untextured;
-        int alphaTest=prep.alphaTest;
-        if(alphaTest==0 && draw.kind==EcstasyDrawKind::ParticleGroup && texturedDraw &&
-           !draw.sampledTarget && !prep.depthWrite && draw.target->id<7 && blend.enable &&
-           blend.equation==GL_FUNC_ADD && blend.source==GL_SRC_ALPHA &&
-           (blend.destination==GL_ONE_MINUS_SRC_ALPHA || blend.destination==GL_ONE)) {
-            // alpha 0 contributes nothing to RGB under these factors
-            if(profiling)++s.profile.discardEligible;
-            if(s.particleDiscard)alphaTest=1;
-        }
         int variant=-1;
         if(sceneFunction && s.sceneProgram[0].valid) {
             const float qScaleValue=draw.kind==EcstasyDrawKind::FlailerPolygon ? 0.0f:prep.textureQScale;
             const bool special=clamp || prep.hasGlyphBounds || showcase || prep.screenLinearColor || qScaleValue!=0.0f;
-            variant=SceneVariantIndex(texturedDraw,alphaTest!=0,minification,special);
+            variant=SceneVariantIndex(texturedDraw,prep.alphaTest!=0,minification,special);
             if(!s.sceneProgram[variant].valid)variant=-1;
         }
         auto& p=variant>=0 ? s.sceneProgram[variant]:s.program;
         auto& u=variant>=0 ? s.sceneCache[variant]:s.uniformCache;
         UseProgramCached(s,p.id);
         ApplyCachedUniform1i(s,u,p.textureFunction,u.textureFunction,prep.textureFunction);
-        ApplyCachedUniform1i(s,u,p.alphaTest,u.alphaTest,alphaTest);
+        ApplyCachedUniform1i(s,u,p.alphaTest,u.alphaTest,prep.alphaTest);
         ApplyCachedUniform1i(s,u,p.minification,u.minification,minification);
         ApplyCachedUniform1i(s,u,p.texturing,u.texturing,untextured ? 0:1);
         ApplyCachedUniform1i(s,u,p.showcaseBlend,u.showcaseBlend,showcase ? 1:0);
@@ -2616,7 +2602,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.particleOverdraw+=s.profile.particleOverdraw;
         window.total.particleQuads+=s.profile.particleQuads;
         window.total.dstAlphaBlends+=s.profile.dstAlphaBlends;
-        window.total.discardEligible+=s.profile.discardEligible;
         if((s.frameNumber%180u)==0u) {
             const double frames=static_cast<double>(window.frames);
             const double draws=static_cast<double>(window.total.draws);
@@ -2625,7 +2610,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 "sampler/frame=%.1f uniform/frame=%.1f state/frame=%.1f uploads/frame=%.1f "
                 "bytes/frame=%.0f drawMs/frame=%.2f perDrawUs=%.2f gatherMs=%.2f submitMs=%.2f "
                 "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f "
-                "particleQuads/frame=%.1f particleOverdraw=%.2f dstAlphaBlends/frame=%.1f discardEligible/frame=%.1f\n",
+                "particleQuads/frame=%.1f particleOverdraw=%.2f dstAlphaBlends/frame=%.1f\n",
                 frames,draws/frames,static_cast<double>(window.total.fboBinds)/frames,
                 static_cast<double>(window.total.textureBinds)/frames,
                 static_cast<double>(window.total.samplerBinds)/frames,
@@ -2639,8 +2624,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames,
                 static_cast<double>(window.total.particleQuads)/frames,window.total.particleOverdraw/frames,
-                static_cast<double>(window.total.dstAlphaBlends)/frames,
-                static_cast<double>(window.total.discardEligible)/frames);
+                static_cast<double>(window.total.dstAlphaBlends)/frames);
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
