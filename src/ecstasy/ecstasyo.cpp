@@ -320,6 +320,7 @@ struct EcstasyOpenGLDevice::Storage {
     double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
     // small target, whose fixed layer cost is far lower than the scene's.
+    bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
     double particleMirrorMinArea{8.0};     // HP2_GL_PARTICLE_MIRROR_MIN_AREA
@@ -1382,6 +1383,8 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
             s.previousNeeded=true;
         }
         textured=true;
+    } else if(s.diagWhite && draw.texture) {
+        textured=true;
     } else if(draw.texture) {
         auto& resolved=ResolveTexture(s,*draw.texture,!(clamp && RepeatsNonPowerOfTwo(*draw.texture)));
         texture=resolved.id;
@@ -2442,6 +2445,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
+    if(const char* diag=std::getenv("HP2_GL_DIAG"))s.diagWhite=std::strstr(diag,"white")!=nullptr;
     if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
