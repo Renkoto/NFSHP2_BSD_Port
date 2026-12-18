@@ -7676,6 +7676,80 @@ constexpr std::uint32_t vulkanScreenLinearFragmentSPIRV[]={
     0x000000e9u,0x00010038u,
 };
 
+constexpr std::uint32_t vulkanParticleFullscreenVertexSPIRV[]={
+    0x07230203u,0x00010300u,0x0008000bu,0x0000002bu,0x00000000u,0x00020011u,0x00000001u,0x0006000bu,
+    0x00000001u,0x4c534c47u,0x6474732eu,0x3035342eu,0x00000000u,0x0003000eu,0x00000000u,0x00000001u,
+    0x0007000fu,0x00000000u,0x00000004u,0x6e69616du,0x00000000u,0x0000000cu,0x0000001du,0x00030003u,
+    0x00000002u,0x000001c2u,0x00040005u,0x00000004u,0x6e69616du,0x00000000u,0x00030005u,0x00000009u,
+    0x00007461u,0x00060005u,0x0000000cu,0x565f6c67u,0x65747265u,0x646e4978u,0x00007865u,0x00060005u,
+    0x0000001bu,0x505f6c67u,0x65567265u,0x78657472u,0x00000000u,0x00060006u,0x0000001bu,0x00000000u,
+    0x505f6c67u,0x7469736fu,0x006e6f69u,0x00070006u,0x0000001bu,0x00000001u,0x505f6c67u,0x746e696fu,
+    0x657a6953u,0x00000000u,0x00070006u,0x0000001bu,0x00000002u,0x435f6c67u,0x4470696cu,0x61747369u,
+    0x0065636eu,0x00070006u,0x0000001bu,0x00000003u,0x435f6c67u,0x446c6c75u,0x61747369u,0x0065636eu,
+    0x00030005u,0x0000001du,0x00000000u,0x00040047u,0x0000000cu,0x0000000bu,0x0000002au,0x00030047u,
+    0x0000001bu,0x00000002u,0x00050048u,0x0000001bu,0x00000000u,0x0000000bu,0x00000000u,0x00050048u,
+    0x0000001bu,0x00000001u,0x0000000bu,0x00000001u,0x00050048u,0x0000001bu,0x00000002u,0x0000000bu,
+    0x00000003u,0x00050048u,0x0000001bu,0x00000003u,0x0000000bu,0x00000004u,0x00020013u,0x00000002u,
+    0x00030021u,0x00000003u,0x00000002u,0x00030016u,0x00000006u,0x00000020u,0x00040017u,0x00000007u,
+    0x00000006u,0x00000002u,0x00040020u,0x00000008u,0x00000007u,0x00000007u,0x00040015u,0x0000000au,
+    0x00000020u,0x00000001u,0x00040020u,0x0000000bu,0x00000001u,0x0000000au,0x0004003bu,0x0000000bu,
+    0x0000000cu,0x00000001u,0x0004002bu,0x0000000au,0x0000000eu,0x00000001u,0x0004002bu,0x0000000au,
+    0x00000010u,0x00000002u,0x00040017u,0x00000017u,0x00000006u,0x00000004u,0x00040015u,0x00000018u,
+    0x00000020u,0x00000000u,0x0004002bu,0x00000018u,0x00000019u,0x00000001u,0x0004001cu,0x0000001au,
+    0x00000006u,0x00000019u,0x0006001eu,0x0000001bu,0x00000017u,0x00000006u,0x0000001au,0x0000001au,
+    0x00040020u,0x0000001cu,0x00000003u,0x0000001bu,0x0004003bu,0x0000001cu,0x0000001du,0x00000003u,
+    0x0004002bu,0x0000000au,0x0000001eu,0x00000000u,0x0004002bu,0x00000006u,0x00000020u,0x40000000u,
+    0x0004002bu,0x00000006u,0x00000022u,0x3f800000u,0x0004002bu,0x00000006u,0x00000025u,0x00000000u,
+    0x00040020u,0x00000029u,0x00000003u,0x00000017u,0x00050036u,0x00000002u,0x00000004u,0x00000000u,
+    0x00000003u,0x000200f8u,0x00000005u,0x0004003bu,0x00000008u,0x00000009u,0x00000007u,0x0004003du,
+    0x0000000au,0x0000000du,0x0000000cu,0x000500c4u,0x0000000au,0x0000000fu,0x0000000du,0x0000000eu,
+    0x000500c7u,0x0000000au,0x00000011u,0x0000000fu,0x00000010u,0x0004006fu,0x00000006u,0x00000012u,
+    0x00000011u,0x0004003du,0x0000000au,0x00000013u,0x0000000cu,0x000500c7u,0x0000000au,0x00000014u,
+    0x00000013u,0x00000010u,0x0004006fu,0x00000006u,0x00000015u,0x00000014u,0x00050050u,0x00000007u,
+    0x00000016u,0x00000012u,0x00000015u,0x0003003eu,0x00000009u,0x00000016u,0x0004003du,0x00000007u,
+    0x0000001fu,0x00000009u,0x0005008eu,0x00000007u,0x00000021u,0x0000001fu,0x00000020u,0x00050050u,
+    0x00000007u,0x00000023u,0x00000022u,0x00000022u,0x00050083u,0x00000007u,0x00000024u,0x00000021u,
+    0x00000023u,0x00050051u,0x00000006u,0x00000026u,0x00000024u,0x00000000u,0x00050051u,0x00000006u,
+    0x00000027u,0x00000024u,0x00000001u,0x00070050u,0x00000017u,0x00000028u,0x00000026u,0x00000027u,
+    0x00000025u,0x00000022u,0x00050041u,0x00000029u,0x0000002au,0x0000001du,0x0000001eu,0x0003003eu,
+    0x0000002au,0x00000028u,0x000100fdu,0x00010038u,
+};
+
+constexpr std::uint32_t vulkanParticleCompositeSPIRV[]={
+    0x07230203u,0x00010300u,0x0008000bu,0x00000026u,0x00000000u,0x00020011u,0x00000001u,0x0006000bu,
+    0x00000001u,0x4c534c47u,0x6474732eu,0x3035342eu,0x00000000u,0x0003000eu,0x00000000u,0x00000001u,
+    0x0007000fu,0x00000004u,0x00000004u,0x6e69616du,0x00000000u,0x0000000cu,0x0000001au,0x00030010u,
+    0x00000004u,0x00000007u,0x00030003u,0x00000002u,0x000001c2u,0x00040005u,0x00000004u,0x6e69616du,
+    0x00000000u,0x00030005u,0x00000009u,0x00007675u,0x00060005u,0x0000000cu,0x465f6c67u,0x43676172u,
+    0x64726f6fu,0x00000000u,0x00040005u,0x0000000fu,0x68737550u,0x00000000u,0x00070006u,0x0000000fu,
+    0x00000000u,0x65766e69u,0x5f657372u,0x616d7675u,0x00000078u,0x00030005u,0x00000011u,0x00006370u,
+    0x00040005u,0x0000001au,0x6f635f6fu,0x00726f6cu,0x00040005u,0x0000001eu,0x616c5f75u,0x00726579u,
+    0x00040047u,0x0000000cu,0x0000000bu,0x0000000fu,0x00030047u,0x0000000fu,0x00000002u,0x00050048u,
+    0x0000000fu,0x00000000u,0x00000023u,0x00000000u,0x00040047u,0x0000001au,0x0000001eu,0x00000000u,
+    0x00040047u,0x0000001eu,0x00000021u,0x00000000u,0x00040047u,0x0000001eu,0x00000022u,0x00000000u,
+    0x00020013u,0x00000002u,0x00030021u,0x00000003u,0x00000002u,0x00030016u,0x00000006u,0x00000020u,
+    0x00040017u,0x00000007u,0x00000006u,0x00000002u,0x00040020u,0x00000008u,0x00000007u,0x00000007u,
+    0x00040017u,0x0000000au,0x00000006u,0x00000004u,0x00040020u,0x0000000bu,0x00000001u,0x0000000au,
+    0x0004003bu,0x0000000bu,0x0000000cu,0x00000001u,0x0003001eu,0x0000000fu,0x0000000au,0x00040020u,
+    0x00000010u,0x00000009u,0x0000000fu,0x0004003bu,0x00000010u,0x00000011u,0x00000009u,0x00040015u,
+    0x00000012u,0x00000020u,0x00000001u,0x0004002bu,0x00000012u,0x00000013u,0x00000000u,0x00040020u,
+    0x00000014u,0x00000009u,0x0000000au,0x00040020u,0x00000019u,0x00000003u,0x0000000au,0x0004003bu,
+    0x00000019u,0x0000001au,0x00000003u,0x00090019u,0x0000001bu,0x00000006u,0x00000001u,0x00000000u,
+    0x00000000u,0x00000000u,0x00000001u,0x00000000u,0x0003001bu,0x0000001cu,0x0000001bu,0x00040020u,
+    0x0000001du,0x00000000u,0x0000001cu,0x0004003bu,0x0000001du,0x0000001eu,0x00000000u,0x00050036u,
+    0x00000002u,0x00000004u,0x00000000u,0x00000003u,0x000200f8u,0x00000005u,0x0004003bu,0x00000008u,
+    0x00000009u,0x00000007u,0x0004003du,0x0000000au,0x0000000du,0x0000000cu,0x0007004fu,0x00000007u,
+    0x0000000eu,0x0000000du,0x0000000du,0x00000000u,0x00000001u,0x00050041u,0x00000014u,0x00000015u,
+    0x00000011u,0x00000013u,0x0004003du,0x0000000au,0x00000016u,0x00000015u,0x0007004fu,0x00000007u,
+    0x00000017u,0x00000016u,0x00000016u,0x00000000u,0x00000001u,0x00050085u,0x00000007u,0x00000018u,
+    0x0000000eu,0x00000017u,0x0003003eu,0x00000009u,0x00000018u,0x0004003du,0x0000001cu,0x0000001fu,
+    0x0000001eu,0x0004003du,0x00000007u,0x00000020u,0x00000009u,0x00050041u,0x00000014u,0x00000021u,
+    0x00000011u,0x00000013u,0x0004003du,0x0000000au,0x00000022u,0x00000021u,0x0007004fu,0x00000007u,
+    0x00000023u,0x00000022u,0x00000022u,0x00000002u,0x00000003u,0x0007000cu,0x00000007u,0x00000024u,
+    0x00000001u,0x00000025u,0x00000020u,0x00000023u,0x00050057u,0x0000000au,0x00000025u,0x0000001fu,
+    0x00000024u,0x0003003eu,0x0000001au,0x00000025u,0x000100fdu,0x00010038u,
+};
+
 // END GENERATED VULKAN SHADERS
 
 struct VkVertex {
@@ -8601,12 +8675,62 @@ struct VkDrawTarget {
     bool initialized{};
 };
 
+double ParticleQuadAreaScreens(const std::array<std::array<float,2>,4>& corners)
+{
+    const auto& a=corners[0];const auto& b=corners[1];
+    const auto& c=corners[2];const auto& d=corners[3];
+    const double twice=std::fabs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))+
+        std::fabs((d[0]-b[0])*(c[1]-b[1])-(c[0]-b[0])*(d[1]-b[1]));
+    return std::min(twice*0.5/4.0,1.0);
+}
+
+// Reduces the packed GS ALPHA equation like the GL decoder. Returns 1 for
+// non-additive SRC_ALPHA/ONE_MINUS_SRC_ALPHA, 2 for additive SRC_ALPHA/ONE,
+// and 0 for equations the particle layer must draw at full resolution.
+int ParticleLayerBlend(std::uint32_t packed)
+{
+    enum Factor { Zero,One,SrcAlpha,OneMinusSrcAlpha,Other };
+    const int a=static_cast<int>(packed&255u),b=static_cast<int>((packed>>8)&255u),
+        c=static_cast<int>((packed>>16)&255u),d=static_cast<int>(packed>>24);
+    if(a>2 || b>2 || c>2 || d>2)return 0;
+    const Factor factor=c==0 ? SrcAlpha:Other;
+    const Factor inverse=c==0 ? OneMinusSrcAlpha:Other;
+    bool unsupported=false;
+    auto coefficient=[&](int lane,bool& negative)->Factor {
+        const int variable=(a==lane ? 1:0)-(b==lane ? 1:0),constant=d==lane ? 1:0;
+        negative=variable<0 && constant==0;
+        if(!variable)return constant ? One:Zero;
+        if(variable==1 && !constant)return factor;
+        if(variable==-1)return constant ? inverse:factor;
+        unsupported=true;return Other;
+    };
+    bool sourceNegative{},destinationNegative{};
+    const auto source=coefficient(0,sourceNegative);
+    const auto destination=coefficient(1,destinationNegative);
+    if(unsupported || sourceNegative || destinationNegative)return 0;
+    if(source!=SrcAlpha)return 0;
+    if(destination==OneMinusSrcAlpha)return 1;
+    if(destination==One)return 2;
+    return 0;
+}
+
+constexpr double kParticleMinArea=3.0;
+constexpr double kParticleMirrorMinArea=8.0;
+
+struct ParticleLayerRun {
+    std::size_t first{},last{};
+    std::int32_t x{},y{};
+    std::uint32_t width{},height{};
+};
+
 struct VkDrawBatch {
     static constexpr std::uint32_t NoTexturePage=UINT32_MAX;
     static constexpr std::uint32_t ParticleRecordSize=6;
     std::uint32_t first{},count{};
     bool indexed{};
     bool particleQuads{};
+    bool particle{}; // EcstasyDrawKind::ParticleGroup owner
+    double particleArea{}; // sum of quad screens, each capped at one screen
     bool residentGeometry{};
     bool residentIndices{};
     std::uint32_t nativeSpanFirst{},nativeSpanCount{};
@@ -8644,6 +8768,7 @@ struct VkDrawBatch {
         return residentGeometry==previous.residentGeometry && residentIndices==previous.residentIndices &&
             nativeGpuPosition==previous.nativeGpuPosition &&
             indexed==previous.indexed && particleQuads==previous.particleQuads &&
+            particle==previous.particle &&
             (indexedTextures || texture==previous.texture) &&
             target==previous.target && sampledTarget==previous.sampledTarget &&
             feedbackGroup==previous.feedbackGroup &&
@@ -8782,6 +8907,27 @@ struct EcstasyVulkanDevice::Storage {
     VkRenderPass focusBlurRenderPass{};
     VkRenderPass multisampleRenderPass{},resumeMultisampleRenderPass{};
     VkRenderPass depthSamplingRenderPass{};
+    // Reduced-resolution particle layer: a half-size colour/depth target per
+    // source framebuffer (0 scene, 1 rear-view target 7), filled once per run.
+    struct ParticleLayerTarget {
+        VkNativeImage color,depth;
+        VkFramebuffer layerFramebuffer{},compositeFramebuffer{};
+        VkDescriptorPool descriptorPool{};
+        VkDescriptorSet compositeDescriptor{};
+        VkImageView colorTargetView{};VkImage sourceDepth{};
+        std::uint32_t width{},height{},srcWidth{},srcHeight{};
+        bool depthInitialized{};
+    };
+    struct ParticleLayers {
+        ParticleLayerTarget target[2];
+        VkRenderPass layerRenderPass{},compositeRenderPass{};
+        VkDescriptorSetLayout samplerLayout{};
+        VkPipelineLayout compositeLayout{};
+        VkPipeline compositePipeline{};
+        VkSampler colorSampler{};
+        VkShaderModule fullscreenVertexShader{},compositeFragmentShader{};
+        bool supported{};
+    } particleLayers;
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkExtent2D presentationExtent{};
     VkFramebuffer framebuffer{},postProcessFramebuffer{};
@@ -8851,7 +8997,7 @@ struct EcstasyVulkanDevice::Storage {
     std::uint32_t batchTextureCapacity{};
     std::uint64_t batchTextureGeneration{};
     using PipelineKey=std::tuple<std::uint32_t,bool,bool,bool,bool,bool,
-        std::int32_t,std::int32_t,std::int32_t,bool,bool,bool,bool,bool,bool,bool>;
+        std::int32_t,std::int32_t,std::int32_t,bool,bool,bool,bool,bool,bool,bool,bool>;
     std::map<PipelineKey,VkPipeline> pipelines;
     PipelineKey lastPipelineKey{};
     VkPipeline lastPipeline{};
@@ -8869,6 +9015,8 @@ struct EcstasyVulkanDevice::Storage {
     // the entire draw stream again for every sampled target and effect view.
     std::array<std::vector<VkDrawBatch*>,15> targetDraws;
     std::array<std::vector<VkPipeline>,15> preparedTargetPipelines;
+    std::array<std::vector<VkPipeline>,15> preparedLayerPipelines;
+    std::array<std::vector<ParticleLayerRun>,15> particleRuns;
     void WriteDescriptors(std::uint32_t count,const VkWriteDescriptorSet* writes) {
         vkUpdateDescriptorSets(device,count,writes,0,nullptr);
     }
@@ -9284,6 +9432,7 @@ struct EcstasyVulkanDevice::Storage {
         nativeSubmissionPending=false;
         for(auto& entry:renderedTargets)Destroy(entry.second);
         renderedTargets.clear();
+        DestroyParticleLayerTargets();
         Destroy(fogDepth);fogSourceDescriptor=VK_NULL_HANDLE;
         Destroy(focusSource);Destroy(focusBlur);
         if (framebuffer)vkDestroyFramebuffer(device,framebuffer,nullptr);
@@ -9320,9 +9469,15 @@ struct EcstasyVulkanDevice::Storage {
             if(batchVertexShader)vkDestroyShaderModule(device,batchVertexShader,nullptr);
             if(batchFragmentShader)vkDestroyShaderModule(device,batchFragmentShader,nullptr);
             if(particleVertexShader)vkDestroyShaderModule(device,particleVertexShader,nullptr);
+            if(particleLayers.compositePipeline)vkDestroyPipeline(device,particleLayers.compositePipeline,nullptr);
+            if(particleLayers.fullscreenVertexShader)vkDestroyShaderModule(device,particleLayers.fullscreenVertexShader,nullptr);
+            if(particleLayers.compositeFragmentShader)vkDestroyShaderModule(device,particleLayers.compositeFragmentShader,nullptr);
             for(const auto& page:texturePages)if(page.pool)vkDestroyDescriptorPool(device,page.pool,nullptr);
             if(batchTextureLayout)vkDestroyDescriptorSetLayout(device,batchTextureLayout,nullptr);
             if(pipelineLayout)vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
+            if(particleLayers.compositeLayout)vkDestroyPipelineLayout(device,particleLayers.compositeLayout,nullptr);
+            if(particleLayers.samplerLayout)vkDestroyDescriptorSetLayout(device,particleLayers.samplerLayout,nullptr);
+            if(particleLayers.colorSampler)vkDestroySampler(device,particleLayers.colorSampler,nullptr);
             if(descriptorPool)vkDestroyDescriptorPool(device,descriptorPool,nullptr);
             if(descriptorLayout)vkDestroyDescriptorSetLayout(device,descriptorLayout,nullptr);
             if(frameDescriptorPool)vkDestroyDescriptorPool(device,frameDescriptorPool,nullptr);
@@ -9336,6 +9491,8 @@ struct EcstasyVulkanDevice::Storage {
             if(multisampleRenderPass)vkDestroyRenderPass(device,multisampleRenderPass,nullptr);
             if(resumeMultisampleRenderPass)vkDestroyRenderPass(device,resumeMultisampleRenderPass,nullptr);
             if(depthSamplingRenderPass)vkDestroyRenderPass(device,depthSamplingRenderPass,nullptr);
+            if(particleLayers.layerRenderPass)vkDestroyRenderPass(device,particleLayers.layerRenderPass,nullptr);
+            if(particleLayers.compositeRenderPass)vkDestroyRenderPass(device,particleLayers.compositeRenderPass,nullptr);
             if(fence)vkDestroyFence(device,fence,nullptr);
             for(auto& lane:recordingLanes)if(lane.pool)vkDestroyCommandPool(device,lane.pool,nullptr);
             recordingLanes.clear();
@@ -9350,7 +9507,7 @@ struct EcstasyVulkanDevice::Storage {
     }
     void Initialize();
     void CreateTargets();
-    VkPipeline Pipeline(const VkDrawBatch& batch,bool samplingDepth=false);
+    VkPipeline Pipeline(const VkDrawBatch& batch,bool samplingDepth=false,bool particleLayer=false);
     void UploadTexture(const TextureInfo& texture,std::size_t index,bool repeatedPadding);
     void DecodeUploadsBeforeFence(const VkNativeFrameTextureReferences& frameTextures);
     // Reused across frames. Input commands belong to the sealed source frame;
@@ -9372,6 +9529,11 @@ struct EcstasyVulkanDevice::Storage {
     std::uint32_t AddBatchTexture(std::uint32_t page,std::size_t texture);
     void UploadBatchTextures();
     void PrepareDrawPipelines(const VkFogDepthPlan& mainFogPlan);
+    bool ParticleLayerEligible(const VkDrawBatch& batch) const;
+    bool EnsureParticleLayerTarget(int source,std::uint32_t width,std::uint32_t height,VkImageView colorView);
+    void EnsureParticleLayer();
+    void DestroyParticleLayerTargets() noexcept;
+    void PlanParticleLayers();
     std::vector<VkNativeTextureKey> gatheredTextureKeys;
     void RemapGatheredTextures(std::vector<VkDrawBatch>& batches) const;
     bool Render(EcstasyFrame* frame);
@@ -9842,6 +10004,83 @@ void EcstasyVulkanDevice::Storage::Initialize()
         vkRequired(createRenderPass2(device,&multisamplePass,nullptr,&resumeMultisampleRenderPass),"vkCreateRenderPass2(resume MSAA source effects)");
     }
     CreateDepthSamplingPass();
+    {
+        // Layer pass: colour CLEAR/STORE, depth LOAD/DONT_CARE from the blit.
+        VkAttachmentDescription attachments[2]{};
+        auto& layerColor=attachments[0];
+        layerColor.format=VK_FORMAT_R8G8B8A8_UNORM;layerColor.samples=VK_SAMPLE_COUNT_1_BIT;
+        layerColor.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;layerColor.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        layerColor.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;layerColor.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        layerColor.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;layerColor.finalLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        auto& layerDepth=attachments[1];
+        layerDepth.format=VK_FORMAT_D32_SFLOAT;layerDepth.samples=VK_SAMPLE_COUNT_1_BIT;
+        layerDepth.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;layerDepth.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        layerDepth.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;layerDepth.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        layerDepth.initialLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        layerDepth.finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        const VkAttachmentReference layerColorRef{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        const VkAttachmentReference layerDepthRef{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription layerSubpass{};layerSubpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+        layerSubpass.colorAttachmentCount=1;layerSubpass.pColorAttachments=&layerColorRef;
+        layerSubpass.pDepthStencilAttachment=&layerDepthRef;
+        VkSubpassDependency layerDependencies[2]{};
+        layerDependencies[0].srcSubpass=VK_SUBPASS_EXTERNAL;layerDependencies[0].dstSubpass=0;
+        layerDependencies[0].srcStageMask=VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        layerDependencies[0].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        layerDependencies[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        layerDependencies[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        layerDependencies[1].srcSubpass=0;layerDependencies[1].dstSubpass=VK_SUBPASS_EXTERNAL;
+        layerDependencies[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        layerDependencies[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        layerDependencies[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        layerDependencies[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo layerPass{};layerPass.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        layerPass.attachmentCount=2;layerPass.pAttachments=attachments;
+        layerPass.subpassCount=1;layerPass.pSubpasses=&layerSubpass;
+        layerPass.dependencyCount=2;layerPass.pDependencies=layerDependencies;
+        vkRequired(vkCreateRenderPass(device,&layerPass,nullptr,&particleLayers.layerRenderPass),
+            "vkCreateRenderPass(particle layer)");
+        // Composite pass: colour LOAD/STORE so the target keeps its contents.
+        VkAttachmentDescription compositeAttachment{};
+        compositeAttachment.format=VK_FORMAT_R8G8B8A8_UNORM;compositeAttachment.samples=VK_SAMPLE_COUNT_1_BIT;
+        compositeAttachment.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;compositeAttachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        compositeAttachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;compositeAttachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        compositeAttachment.initialLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        compositeAttachment.finalLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        const VkAttachmentReference compositeRef{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription compositeSubpass{};compositeSubpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+        compositeSubpass.colorAttachmentCount=1;compositeSubpass.pColorAttachments=&compositeRef;
+        VkSubpassDependency compositeDependencies[2]{};
+        compositeDependencies[0].srcSubpass=VK_SUBPASS_EXTERNAL;compositeDependencies[0].dstSubpass=0;
+        compositeDependencies[0].srcStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|
+            VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        compositeDependencies[0].srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|
+            VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        compositeDependencies[0].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        compositeDependencies[0].dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        compositeDependencies[1].srcSubpass=0;compositeDependencies[1].dstSubpass=VK_SUBPASS_EXTERNAL;
+        compositeDependencies[1].srcStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        compositeDependencies[1].srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        compositeDependencies[1].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        compositeDependencies[1].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo compositePass{};compositePass.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        compositePass.attachmentCount=1;compositePass.pAttachments=&compositeAttachment;
+        compositePass.subpassCount=1;compositePass.pSubpasses=&compositeSubpass;
+        compositePass.dependencyCount=2;compositePass.pDependencies=compositeDependencies;
+        vkRequired(vkCreateRenderPass(device,&compositePass,nullptr,&particleLayers.compositeRenderPass),
+            "vkCreateRenderPass(particle composite)");
+    }
     VkDescriptorSetLayoutBinding bindings[3]{};
     for(std::uint32_t i=0;i<3;++i) {
         bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -9892,6 +10131,26 @@ void EcstasyVulkanDevice::Storage::Initialize()
     pipelineCreate.setLayoutCount=batchTextureLayout ? 3u:2u;
     pipelineCreate.pSetLayouts=layouts;pipelineCreate.pushConstantRangeCount=1;pipelineCreate.pPushConstantRanges=&push;
     vkRequired(vkCreatePipelineLayout(device,&pipelineCreate,nullptr,&pipelineLayout),"vkCreatePipelineLayout");
+    {
+        const VkDescriptorSetLayoutBinding binding{0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,
+            VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        VkDescriptorSetLayoutCreateInfo samplerLayout{};samplerLayout.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        samplerLayout.bindingCount=1;samplerLayout.pBindings=&binding;
+        vkRequired(vkCreateDescriptorSetLayout(device,&samplerLayout,nullptr,&particleLayers.samplerLayout),
+            "vkCreateDescriptorSetLayout(particle layer)");
+        VkPushConstantRange compositePush{};compositePush.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;compositePush.size=16;
+        VkPipelineLayoutCreateInfo compositeLayout{};compositeLayout.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        compositeLayout.setLayoutCount=1;compositeLayout.pSetLayouts=&particleLayers.samplerLayout;
+        compositeLayout.pushConstantRangeCount=1;compositeLayout.pPushConstantRanges=&compositePush;
+        vkRequired(vkCreatePipelineLayout(device,&compositeLayout,nullptr,&particleLayers.compositeLayout),
+            "vkCreatePipelineLayout(particle composite)");
+        VkSamplerCreateInfo colorSampler{};colorSampler.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        colorSampler.magFilter=colorSampler.minFilter=VK_FILTER_LINEAR;colorSampler.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        colorSampler.addressModeU=colorSampler.addressModeV=colorSampler.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        colorSampler.maxLod=0;
+        vkRequired(vkCreateSampler(device,&colorSampler,nullptr,&particleLayers.colorSampler),
+            "vkCreateSampler(particle layer color)");
+    }
     auto shader=[&](const std::uint32_t* words,std::size_t bytes,VkShaderModule& result) {
         VkShaderModuleCreateInfo module{};module.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;module.codeSize=bytes;module.pCode=words;
         vkRequired(vkCreateShaderModule(device,&module,nullptr,&result),"vkCreateShaderModule");
@@ -9903,6 +10162,54 @@ void EcstasyVulkanDevice::Storage::Initialize()
     if(batchTextureCapacity) {
         shader(vulkanBatchVertexSPIRV,sizeof(vulkanBatchVertexSPIRV),batchVertexShader);
         shader(vulkanBatchFragmentSPIRV,sizeof(vulkanBatchFragmentSPIRV),batchFragmentShader);
+    }
+    shader(vulkanParticleFullscreenVertexSPIRV,sizeof(vulkanParticleFullscreenVertexSPIRV),
+        particleLayers.fullscreenVertexShader);
+    shader(vulkanParticleCompositeSPIRV,sizeof(vulkanParticleCompositeSPIRV),
+        particleLayers.compositeFragmentShader);
+    {
+        VkFormatProperties depthFormat{};
+        vkGetPhysicalDeviceFormatProperties(physical,VK_FORMAT_D32_SFLOAT,&depthFormat);
+        const auto needed=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        particleLayers.supported=(depthFormat.optimalTilingFeatures&needed)==needed;
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module=particleLayers.fullscreenVertexShader;stages[0].pName="main";
+        stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module=particleLayers.compositeFragmentShader;stages[1].pName="main";
+        VkPipelineVertexInputStateCreateInfo vertexInput{};vertexInput.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};assembly.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{};viewport.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewport.viewportCount=1;viewport.scissorCount=1;
+        VkPipelineRasterizationStateCreateInfo raster{};raster.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        raster.polygonMode=VK_POLYGON_MODE_FILL;raster.cullMode=VK_CULL_MODE_NONE;
+        raster.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;raster.lineWidth=1;
+        VkPipelineMultisampleStateCreateInfo multisample{};multisample.sType=VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        multisample.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+        const VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};dynamic.sType=VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount=2;dynamic.pDynamicStates=dynamicStates;
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.blendEnable=VK_TRUE;
+        blend.srcColorBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.colorBlendOp=VK_BLEND_OP_ADD;
+        blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.alphaBlendOp=VK_BLEND_OP_ADD;
+        blend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo blending{};blending.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        blending.attachmentCount=1;blending.pAttachments=&blend;
+        VkPipelineDepthStencilStateCreateInfo depthState{};depthState.sType=VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        depthState.depthTestEnable=VK_FALSE;depthState.depthWriteEnable=VK_FALSE;
+        depthState.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
+        VkGraphicsPipelineCreateInfo pipeline{};pipeline.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipeline.stageCount=2;pipeline.pStages=stages;pipeline.pVertexInputState=&vertexInput;
+        pipeline.pInputAssemblyState=&assembly;pipeline.pViewportState=&viewport;pipeline.pRasterizationState=&raster;
+        pipeline.pMultisampleState=&multisample;pipeline.pDepthStencilState=&depthState;
+        pipeline.pColorBlendState=&blending;pipeline.pDynamicState=&dynamic;pipeline.subpass=0;
+        pipeline.layout=particleLayers.compositeLayout;pipeline.renderPass=particleLayers.compositeRenderPass;
+        vkRequired(vkCreateGraphicsPipelines(device,pipelineCache,1,&pipeline,nullptr,&particleLayers.compositePipeline),
+            "vkCreateGraphicsPipelines(particle composite)");
     }
     char batchDetail[80]{};
     std::snprintf(batchDetail,sizeof(batchDetail),"multi_draw=%u textures_per_table=%u",
@@ -10050,7 +10357,8 @@ void EcstasyVulkanDevice::Storage::CreateSampledTarget(std::int32_t id,std::uint
         if(id) {
             CreateImage(target.color,width,height,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
-            CreateImage(target.depth,width,height,VK_FORMAT_D32_SFLOAT,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+            CreateImage(target.depth,width,height,VK_FORMAT_D32_SFLOAT,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
             const VkImageView views[]={target.color.view,target.depth.view};
             VkFramebufferCreateInfo framebufferCreate{};framebufferCreate.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             framebufferCreate.renderPass=renderPass;framebufferCreate.attachmentCount=2;framebufferCreate.pAttachments=views;
@@ -10570,11 +10878,12 @@ void EcstasyVulkanDevice::Storage::RenderSmaa()
     }
 }
 
-VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool samplingDepth)
+VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool samplingDepth,bool particleLayer)
 {
     Require(!samplingDepth || (!batch.target && !batch.depth && !batch.depthWrite && !batch.postProcess),
         "Depth sampling pass cannot attach or modify its sampled source depth");
-    const bool multisampled=batch.target==0 && !batch.postProcess && samples!=VK_SAMPLE_COUNT_1_BIT;
+    Require(!particleLayer || !samplingDepth,"A particle layer pipeline cannot sample scene depth");
+    const bool multisampled=!particleLayer && batch.target==0 && !batch.postProcess && samples!=VK_SAMPLE_COUNT_1_BIT;
     // Source state is already constant over a batch. Keep only the actual
     // material filter enum in the pipeline key: fog uses minification as a
     // per-frame palette-table offset, and the other image passes ignore it.
@@ -10582,7 +10891,7 @@ VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool 
     const bool indexedTextures=batch.texturePage!=VkDrawBatch::NoTexturePage;
     const auto key=std::make_tuple(batch.blend,batch.depth,batch.depthWrite,batch.postProcess,multisampled,samplingDepth,
         batch.textureFunction,batch.alphaTest,materialMinification,batch.wireframe,batch.untextured,batch.clampTopLeft,
-        batch.showcaseEnvironmentBlend,batch.screenLinearColor,indexedTextures,batch.particleQuads);
+        batch.showcaseEnvironmentBlend,batch.screenLinearColor,indexedTextures,batch.particleQuads,particleLayer);
     // Adjacent draws often differ only in geometry or texture, neither
     // of which changes pipeline state.
     if(lastPipeline && lastPipelineKey==key)return lastPipeline;
@@ -10630,7 +10939,8 @@ VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool 
     VkPipelineMultisampleStateCreateInfo multisample{};multisample.sType=VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisample.rasterizationSamples=multisampled ? samples:VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo depthState{};depthState.sType=VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    depthState.depthTestEnable=batch.depth ? VK_TRUE:VK_FALSE;depthState.depthWriteEnable=batch.depthWrite ? VK_TRUE:VK_FALSE;
+    depthState.depthTestEnable=batch.depth ? VK_TRUE:VK_FALSE;
+    depthState.depthWriteEnable=(batch.depthWrite && !particleLayer) ? VK_TRUE:VK_FALSE;
     depthState.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineColorBlendAttachmentState blend{};blend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
     // Exact algebraic reduction of the source ALPHA equation (A-B)*C+D.
@@ -10673,6 +10983,20 @@ VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool 
         blend.blendEnable=VK_TRUE;
     }
     blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ZERO;blend.alphaBlendOp=VK_BLEND_OP_ADD;
+    if(particleLayer) {
+        // Premultiplied accumulation: colour keeps the authored blend, alpha
+        // accumulates coverage (additive leaves coverage unchanged).
+        const int layerBlend=ParticleLayerBlend(batch.blend);
+        Require(layerBlend!=0,"Particle layer draw has an unsupported blend equation");
+        const bool additive=layerBlend==2;
+        blend.blendEnable=VK_TRUE;
+        blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
+        blend.dstColorBlendFactor=additive ? VK_BLEND_FACTOR_ONE:VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.colorBlendOp=VK_BLEND_OP_ADD;
+        blend.srcAlphaBlendFactor=additive ? VK_BLEND_FACTOR_ZERO:VK_BLEND_FACTOR_ONE;
+        blend.dstAlphaBlendFactor=additive ? VK_BLEND_FACTOR_ONE:VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.alphaBlendOp=VK_BLEND_OP_ADD;
+    }
     VkPipelineColorBlendStateCreateInfo blending{};blending.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blending.attachmentCount=1;blending.pAttachments=&blend;
     const VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_BLEND_CONSTANTS};
@@ -10682,7 +11006,8 @@ VkPipeline EcstasyVulkanDevice::Storage::Pipeline(const VkDrawBatch& batch,bool 
     pipeline.stageCount=2;pipeline.pStages=stages;pipeline.pVertexInputState=&vertexInput;pipeline.pInputAssemblyState=&assembly;
     pipeline.pViewportState=&viewport;pipeline.pRasterizationState=&raster;pipeline.pMultisampleState=&multisample;
     pipeline.pDepthStencilState=&depthState;pipeline.pColorBlendState=&blending;pipeline.pDynamicState=&dynamic;
-    pipeline.layout=pipelineLayout;pipeline.renderPass=samplingDepth ? depthSamplingRenderPass:batch.postProcess ? postProcessRenderPass:
+    pipeline.layout=pipelineLayout;pipeline.renderPass=particleLayer ? particleLayers.layerRenderPass:
+        samplingDepth ? depthSamplingRenderPass:batch.postProcess ? postProcessRenderPass:
         multisampled ? multisampleRenderPass:renderPass;pipeline.subpass=0;
     VkPipeline result{};
     vkRequired(vkCreateGraphicsPipelines(device,pipelineCache,1,&pipeline,nullptr,&result),"vkCreateGraphicsPipelines");
@@ -11113,7 +11438,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
         const bool layeredUi=ui && (draw.rasterState[2]&255u)!=0;
         Require(elementIndices.size()<=std::numeric_limits<std::uint32_t>::max(),
             "Vulkan frame index count exceeds32-bit draw range");
-        VkDrawBatch batch;batch.indexed=true;
+        VkDrawBatch batch;batch.indexed=true;batch.particle=particle;
         batch.first=static_cast<std::uint32_t>(elementIndices.size());batch.texture=textureIndex;
         // AttachMicroCode's TME/primitive controls feed the solid VU
         // templates; UI and immediate particle packets have independent PRIM.
@@ -11395,6 +11720,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
                 batch.first=static_cast<std::uint32_t>(gatheredGlyphBounds.size());
                 batch.count=static_cast<std::uint32_t>(quadCount);
                 for(const auto& quad:*draw.particleGroup) {
+                    std::array<std::array<float,2>,4> corners{};
                     for(std::size_t corner=0;corner<4;++corner) {
                         const auto& xy=quad.clipXY[corner];
                         const auto& uv=quad.uv[corner];
@@ -11407,7 +11733,9 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
                             std::isfinite(uv[0]) && std::isfinite(uv[1])))
                             throw std::runtime_error("Nonfinite projected particle corner");
                         gatheredGlyphBounds.push_back({x,y,uv[0],uv[1]});
+                        corners[corner]={x,y};
                     }
+                    batch.particleArea+=ParticleQuadAreaScreens(corners);
                     const auto particleColor=vulkanColor(quad.color,draw.alphaScale);
                     if(!std::isfinite(quad.depth) || !std::isfinite(particleColor[3]))
                         throw std::runtime_error("Nonfinite projected particle depth or alpha");
@@ -11417,14 +11745,17 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
             } else for(const auto& quad:*draw.particleGroup) {
                 const auto firstVertex=output.size();
                 const auto particleColor=vulkanColor(quad.color,draw.alphaScale);
+                std::array<std::array<float,2>,4> corners{};
                 for(std::size_t corner=0;corner<4;++corner) {
                     std::array<float,4> point{{quad.clipXY[corner][0],quad.clipXY[corner][1],quad.depth,1.0f}};
                     if(translation[0]!=0.0 || translation[1]!=0.0) {
                         point[0]=static_cast<float>(point[0]*clipScale[0]+clipOffset[0]);
                         point[1]=static_cast<float>(point[1]*clipScale[1]+clipOffset[1]);
                     }
+                    corners[corner]={point[0],point[1]};
                     append({point,{{quad.uv[corner][0],quad.uv[corner][1],1.0f}},particleColor});
                 }
+                batch.particleArea+=ParticleQuadAreaScreens(corners);
                 for(const auto corner:{0u,1u,2u,1u,3u,2u})
                     elementIndices.push_back(static_cast<std::uint32_t>(firstVertex+corner));
             }
@@ -11481,6 +11812,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
             // are untouched; no sorting or transparency approximation occurs.
             if(!batches.empty() && batch.Continues(batches.back())) {
                 batches.back().count+=batch.count;batches.back().nativeSpanCount+=batch.nativeSpanCount;
+                batches.back().particleArea+=batch.particleArea;
             } else batches.push_back(batch);
         }
     }
@@ -11892,6 +12224,7 @@ void EcstasyVulkanDevice::Storage::PrepareDrawPipelines(const VkFogDepthPlan& ma
 {
     // Pipeline handles own no per-frame descriptors or mapped buffers.
     // Select them while the preceding submission can still be in use.
+    for(auto& layerList:preparedLayerPipelines)layerList.clear();
     for(const auto id:preparedFrame.destinations) {
         const auto index=static_cast<std::size_t>(id);
         const auto& packets=targetDraws[index];
@@ -11912,6 +12245,178 @@ void EcstasyVulkanDevice::Storage::PrepareDrawPipelines(const VkFogDepthPlan& ma
                 tap.textureFunction=7;tap.postProcess=true;(void)Pipeline(tap);
             }
         }
+        auto& layerPrepared=preparedLayerPipelines[index];
+        layerPrepared.assign(packets.size(),VK_NULL_HANDLE);
+        for(const auto& run:particleRuns[index])
+            for(std::size_t packet=run.first;packet<run.last;++packet)
+                layerPrepared[packet]=Pipeline(*packets[packet],false,true);
+    }
+}
+
+bool EcstasyVulkanDevice::Storage::ParticleLayerEligible(const VkDrawBatch& batch) const
+{
+    if(!batch.particle || batch.postProcess || batch.feedbackGroup || batch.sampledTarget>=0 || batch.depthWrite)
+        return false;
+    if(batch.target!=0 && batch.target!=7)return false;
+    if(batch.target==0 && samples!=VK_SAMPLE_COUNT_1_BIT)return false;
+    if(batch.textureFunction<0 || batch.textureFunction>=4)return false;
+    if(!batch.scissor.extent.width || !batch.scissor.extent.height)return false;
+    if(ParticleLayerBlend(batch.blend)==0)return false;
+    const auto even=[](float value) {
+        return value>=0.0f && value==std::floor(value) && (static_cast<int>(value)&1)==0;
+    };
+    if(!even(batch.viewport.x) || !even(batch.viewport.y) ||
+       !even(batch.viewport.width) || !even(batch.viewport.height))return false;
+    if((batch.scissor.offset.x&1) || (batch.scissor.offset.y&1) ||
+       (batch.scissor.extent.width&1u) || (batch.scissor.extent.height&1u))return false;
+    return batch.scissor.offset.x>=0 && batch.scissor.offset.y>=0;
+}
+
+void EcstasyVulkanDevice::Storage::PlanParticleLayers()
+{
+    for(auto& runs:particleRuns)runs.clear();
+    if(!particleLayers.supported)return;
+    for(const int id:{0,7}) {
+        std::uint32_t sw=options.width,sh=options.height;
+        if(id==0) {
+            if(samples!=VK_SAMPLE_COUNT_1_BIT || sw<4 || sh<4 || (sw&1u) || (sh&1u))continue;
+        } else {
+            const auto found=renderedTargets.find(7);
+            if(found==renderedTargets.end() || found->second.width<4 || found->second.height<4 ||
+               (found->second.width&1u) || (found->second.height&1u))continue;
+            sw=found->second.width;sh=found->second.height;
+        }
+        const auto& packets=targetDraws[static_cast<std::size_t>(id)];
+        auto& runs=particleRuns[static_cast<std::size_t>(id)];
+        const auto inside=[&](const VkDrawBatch& batch) {
+            return batch.viewport.x+batch.viewport.width<=static_cast<float>(sw) &&
+                batch.viewport.y+batch.viewport.height<=static_cast<float>(sh) &&
+                batch.scissor.offset.x+static_cast<std::int32_t>(batch.scissor.extent.width)<=static_cast<std::int32_t>(sw) &&
+                batch.scissor.offset.y+static_cast<std::int32_t>(batch.scissor.extent.height)<=static_cast<std::int32_t>(sh);
+        };
+        std::size_t index=0;
+        while(index<packets.size()) {
+            if(!ParticleLayerEligible(*packets[index]) || !inside(*packets[index])) {++index;continue;}
+            std::size_t end=index;
+            double area=0.0;
+            std::int32_t x0=std::numeric_limits<std::int32_t>::max(),y0=std::numeric_limits<std::int32_t>::max();
+            std::int32_t x1=std::numeric_limits<std::int32_t>::min(),y1=std::numeric_limits<std::int32_t>::min();
+            while(end<packets.size() && ParticleLayerEligible(*packets[end]) && inside(*packets[end])) {
+                const auto& batch=*packets[end];
+                area+=batch.particleArea;
+                const auto bx0=batch.scissor.offset.x,by0=batch.scissor.offset.y;
+                const auto bx1=bx0+static_cast<std::int32_t>(batch.scissor.extent.width);
+                const auto by1=by0+static_cast<std::int32_t>(batch.scissor.extent.height);
+                x0=std::min(x0,bx0);y0=std::min(y0,by0);
+                x1=std::max(x1,bx1);y1=std::max(y1,by1);
+                ++end;
+            }
+            // Fog passes sample or copy the target depth, so a run must not
+            // overlap their packet range.
+            bool eligible=area>=(id==7 ? kParticleMirrorMinArea:kParticleMinArea);
+            if(eligible && id==0 && preparedFrame.fog.present &&
+               index<=preparedFrame.fog.last && end>preparedFrame.fog.first)eligible=false;
+            if(eligible && x1>x0 && y1>y0) {
+                ParticleLayerRun run;
+                run.first=index;run.last=end;run.x=x0;run.y=y0;
+                run.width=static_cast<std::uint32_t>(x1-x0);run.height=static_cast<std::uint32_t>(y1-y0);
+                runs.push_back(run);
+            }
+            index=end;
+        }
+    }
+}
+
+void EcstasyVulkanDevice::Storage::DestroyParticleLayerTargets() noexcept
+{
+    if(!device)return;
+    for(auto& target:particleLayers.target) {
+        if(target.layerFramebuffer)vkDestroyFramebuffer(device,target.layerFramebuffer,nullptr);
+        if(target.compositeFramebuffer)vkDestroyFramebuffer(device,target.compositeFramebuffer,nullptr);
+        if(target.descriptorPool)vkDestroyDescriptorPool(device,target.descriptorPool,nullptr);
+        Destroy(target.color);Destroy(target.depth);
+        target=ParticleLayerTarget{};
+    }
+}
+
+bool EcstasyVulkanDevice::Storage::EnsureParticleLayerTarget(int source,std::uint32_t width,
+    std::uint32_t height,VkImageView colorView)
+{
+    if(!particleLayers.supported || width<4 || height<4 || (width&1u) || (height&1u) ||
+       width>properties.limits.maxImageDimension2D || height>properties.limits.maxImageDimension2D)
+        return false;
+    const auto layerWidth=width/2,layerHeight=height/2;
+    auto& target=particleLayers.target[source];
+    if(target.color.image && target.srcWidth==width && target.srcHeight==height &&
+       target.colorTargetView==colorView && target.layerFramebuffer && target.compositeFramebuffer)
+        return true;
+    if(target.layerFramebuffer)vkDestroyFramebuffer(device,target.layerFramebuffer,nullptr);
+    if(target.compositeFramebuffer)vkDestroyFramebuffer(device,target.compositeFramebuffer,nullptr);
+    if(target.descriptorPool)vkDestroyDescriptorPool(device,target.descriptorPool,nullptr);
+    Destroy(target.color);Destroy(target.depth);
+    target=ParticleLayerTarget{};
+    try {
+        CreateImage(target.color,layerWidth,layerHeight,VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+        CreateImage(target.depth,layerWidth,layerHeight,VK_FORMAT_D32_SFLOAT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+        const VkImageView layerViews[]={target.color.view,target.depth.view};
+        VkFramebufferCreateInfo create{};create.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        create.renderPass=particleLayers.layerRenderPass;create.attachmentCount=2;create.pAttachments=layerViews;
+        create.width=layerWidth;create.height=layerHeight;create.layers=1;
+        vkRequired(vkCreateFramebuffer(device,&create,nullptr,&target.layerFramebuffer),
+            "vkCreateFramebuffer(particle layer)");
+        const VkImageView compositeViews[]={colorView};
+        create.renderPass=particleLayers.compositeRenderPass;create.attachmentCount=1;create.pAttachments=compositeViews;
+        create.width=width;create.height=height;create.layers=1;
+        vkRequired(vkCreateFramebuffer(device,&create,nullptr,&target.compositeFramebuffer),
+            "vkCreateFramebuffer(particle composite)");
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1};
+        VkDescriptorPoolCreateInfo pool{};pool.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool.maxSets=1;pool.poolSizeCount=1;pool.pPoolSizes=&size;
+        vkRequired(vkCreateDescriptorPool(device,&pool,nullptr,&target.descriptorPool),
+            "vkCreateDescriptorPool(particle layer)");
+        VkDescriptorSetAllocateInfo allocation{};allocation.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool=target.descriptorPool;allocation.descriptorSetCount=1;
+        allocation.pSetLayouts=&particleLayers.samplerLayout;
+        vkRequired(vkAllocateDescriptorSets(device,&allocation,&target.compositeDescriptor),
+            "vkAllocateDescriptorSets(particle layer)");
+        const VkDescriptorImageInfo info{particleLayers.colorSampler,target.color.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet=target.compositeDescriptor;write.dstBinding=0;write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&info;
+        WriteDescriptors(1,&write);
+    } catch(...) {
+        if(target.layerFramebuffer)vkDestroyFramebuffer(device,target.layerFramebuffer,nullptr);
+        if(target.compositeFramebuffer)vkDestroyFramebuffer(device,target.compositeFramebuffer,nullptr);
+        if(target.descriptorPool)vkDestroyDescriptorPool(device,target.descriptorPool,nullptr);
+        Destroy(target.color);Destroy(target.depth);
+        target=ParticleLayerTarget{};
+        return false;
+    }
+    target.width=layerWidth;target.height=layerHeight;
+    target.srcWidth=width;target.srcHeight=height;
+    target.colorTargetView=colorView;target.depthInitialized=false;
+    return true;
+}
+
+void EcstasyVulkanDevice::Storage::EnsureParticleLayer()
+{
+    auto& sceneRuns=particleRuns[0];
+    if(!sceneRuns.empty()) {
+        if(samples==VK_SAMPLE_COUNT_1_BIT &&
+           EnsureParticleLayerTarget(0,options.width,options.height,color.view))
+            particleLayers.target[0].sourceDepth=depth.image;
+        else sceneRuns.clear();
+    }
+    auto& mirrorRuns=particleRuns[7];
+    if(!mirrorRuns.empty()) {
+        const auto found=renderedTargets.find(7);
+        if(found!=renderedTargets.end() && found->second.color.image && found->second.depth.image &&
+           EnsureParticleLayerTarget(1,found->second.width,found->second.height,found->second.color.view))
+            particleLayers.target[1].sourceDepth=found->second.depth.image;
+        else mirrorRuns.clear();
     }
 }
 
@@ -12033,6 +12538,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
         Gather(*frame,data,elementIndices,batches);
         hasIndirectDraws=PlanDraws();
         preparedFrame.fog=PlanFogDepth(targetDraws[0]);
+        PlanParticleLayers();
         PrepareDrawPipelines(preparedFrame.fog);
         statistics.gatherMilliseconds+=milliseconds(Clock::now()-begin);
     };
@@ -12150,6 +12656,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
     // and captured draw values are rebuilt for each changed source state.
     // Display passes still run for unchanged presentations.
     if(!prepared)prepare();
+    EnsureParticleLayer();
     if(batchTextureCapacity)UploadBatchTextures();
     decodedBeforeFence.clear();
     // Prepare feedback descriptors before recording any draw that needs them.
@@ -12357,7 +12864,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
         const auto& preparedPipelines=preparedTargetPipelines[static_cast<std::size_t>(id)];
         Require(preparedPipelines.size()==packets.size(),"Prepared pipeline selection lost its native packet range");
         const auto recordRange=[&](VkCommandBuffer recordCommands,
-            std::size_t firstPacket,std::size_t lastPacket)->std::uint64_t {
+            std::size_t firstPacket,std::size_t lastPacket,bool layer=false)->std::uint64_t {
             VkBuffer activeVertexBuffer=VK_NULL_HANDLE,activeIndexBuffer=VK_NULL_HANDLE;
             VkPipeline activePipeline{};VkDescriptorSet activeDescriptor{},activeMaterialTable{};
             const VkDrawBatch* previous{};
@@ -12377,16 +12884,29 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
                         activeVertexBuffer=vertexBuffer;
                     }
                 }
-                const auto pipeline=preparedPipelines[packetIndex];
+                const auto pipeline=layer ?
+                    preparedLayerPipelines[static_cast<std::size_t>(id)][packetIndex]:preparedPipelines[packetIndex];
+                if(layer)Require(pipeline!=VK_NULL_HANDLE,"Particle layer draw lost its prepared pipeline");
                 if(pipeline!=activePipeline) {
                     vkCmdBindPipeline(recordCommands,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
                     activePipeline=pipeline;
                 }
-                if(!previous || std::memcmp(&previous->viewport,&batch.viewport,sizeof(batch.viewport))) {
-                    vkCmdSetViewport(recordCommands,0,1,&batch.viewport);
-                }
-                if(!previous || std::memcmp(&previous->scissor,&batch.scissor,sizeof(batch.scissor))) {
-                    vkCmdSetScissor(recordCommands,0,1,&batch.scissor);
+                if(layer) {
+                    // Half-size layer: raster state and scissor map 2:1.
+                    VkViewport viewport=batch.viewport;
+                    viewport.x*=0.5f;viewport.y*=0.5f;viewport.width*=0.5f;viewport.height*=0.5f;
+                    VkRect2D scissor=batch.scissor;
+                    scissor.offset.x/=2;scissor.offset.y/=2;
+                    scissor.extent.width/=2;scissor.extent.height/=2;
+                    vkCmdSetViewport(recordCommands,0,1,&viewport);
+                    vkCmdSetScissor(recordCommands,0,1,&scissor);
+                } else {
+                    if(!previous || std::memcmp(&previous->viewport,&batch.viewport,sizeof(batch.viewport))) {
+                        vkCmdSetViewport(recordCommands,0,1,&batch.viewport);
+                    }
+                    if(!previous || std::memcmp(&previous->scissor,&batch.scissor,sizeof(batch.scissor))) {
+                        vkCmdSetScissor(recordCommands,0,1,&batch.scissor);
+                    }
                 }
                 if(!previous || previous->blendConstant!=batch.blendConstant) {
                     const float constants[]={batch.blendConstant,batch.blendConstant,batch.blendConstant,batch.blendConstant};
@@ -12543,10 +13063,101 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
                 ((batch.textureFunction==5 || batch.textureFunction==6) && !copiedFogDepth) ||
                 batch.textureFunction==8;
         };
+        const auto& layerRuns=particleRuns[static_cast<std::size_t>(id)];
+        const auto recordParticleRun=[&](const ParticleLayerRun& run)->bool {
+            const int source=id==7 ? 1:0;
+            auto& target=particleLayers.target[source];
+            if(!target.layerFramebuffer || !target.compositeFramebuffer || !target.compositeDescriptor ||
+               !target.sourceDepth)return false;
+            const auto sw=target.srcWidth,sh=target.srcHeight;
+            const int x0=std::max(run.x,0),y0=std::max(run.y,0);
+            const int x1=std::min(run.x+static_cast<std::int32_t>(run.width),static_cast<std::int32_t>(sw));
+            const int y1=std::min(run.y+static_cast<std::int32_t>(run.height),static_cast<std::int32_t>(sh));
+            if(x1<=x0 || y1<=y0 || (x0&1) || (y0&1) || (x1&1) || (y1&1))return false;
+            endPass();
+            const auto sourceDepth=target.sourceDepth;
+            // Copy the source depth at half size with one direct blit.
+            Barrier(sourceDepth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+            Barrier(target.depth.image,
+                target.depthInitialized ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                target.depthInitialized ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT:0,VK_ACCESS_TRANSFER_WRITE_BIT,
+                target.depthInitialized ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT:
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+            VkImageBlit blit{};
+            blit.srcSubresource={VK_IMAGE_ASPECT_DEPTH_BIT,0,0,1};
+            blit.dstSubresource=blit.srcSubresource;
+            blit.srcOffsets[1]={static_cast<std::int32_t>(sw),static_cast<std::int32_t>(sh),1};
+            blit.dstOffsets[1]={static_cast<std::int32_t>(target.width),static_cast<std::int32_t>(target.height),1};
+            vkCmdBlitImage(commands,sourceDepth,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                target.depth.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_NEAREST);
+            Barrier(target.depth.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT);
+            target.depthInitialized=true;
+            Barrier(sourceDepth,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT);
+            // Draw the run's particles at half resolution into the layer.
+            VkRenderPassBeginInfo layerBegin{};layerBegin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            layerBegin.renderPass=particleLayers.layerRenderPass;
+            layerBegin.framebuffer=target.layerFramebuffer;
+            layerBegin.renderArea={{0,0},{target.width,target.height}};
+            VkClearValue layerClear{};layerClear.color.float32[0]=layerClear.color.float32[1]=
+                layerClear.color.float32[2]=layerClear.color.float32[3]=0.0f;
+            layerBegin.clearValueCount=1;layerBegin.pClearValues=&layerClear;
+            vkCmdBeginRenderPass(commands,&layerBegin,VK_SUBPASS_CONTENTS_INLINE);
+            executedDrawCommands+=recordRange(commands,run.first,run.last,true);
+            recordingThreads.insert(std::this_thread::get_id());
+            vkCmdEndRenderPass(commands);
+            // Composite the premultiplied layer over the target colour.
+            VkRenderPassBeginInfo compositeBegin{};compositeBegin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            compositeBegin.renderPass=particleLayers.compositeRenderPass;
+            compositeBegin.framebuffer=target.compositeFramebuffer;
+            compositeBegin.renderArea={{0,0},{sw,sh}};
+            vkCmdBeginRenderPass(commands,&compositeBegin,VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindPipeline(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,particleLayers.compositePipeline);
+            vkCmdBindDescriptorSets(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,particleLayers.compositeLayout,
+                0,1,&target.compositeDescriptor,0,nullptr);
+            const VkViewport compositeViewport{0,0,static_cast<float>(sw),static_cast<float>(sh),0,1};
+            const VkRect2D compositeScissor{{x0,y0},{static_cast<std::uint32_t>(x1-x0),static_cast<std::uint32_t>(y1-y0)}};
+            vkCmdSetViewport(commands,0,1,&compositeViewport);
+            vkCmdSetScissor(commands,0,1,&compositeScissor);
+            const float compositeConstants[4]={
+                1.0f/static_cast<float>(sw),1.0f/static_cast<float>(sh),
+                (static_cast<float>(target.width)-0.5f)/static_cast<float>(target.width),
+                (static_cast<float>(target.height)-0.5f)/static_cast<float>(target.height)};
+            vkCmdPushConstants(commands,particleLayers.compositeLayout,VK_SHADER_STAGE_FRAGMENT_BIT,0,
+                sizeof(compositeConstants),compositeConstants);
+            vkCmdDraw(commands,3,1,0,0);
+            vkCmdEndRenderPass(commands);
+            passActive=false;
+            return true;
+        };
+        std::size_t layerRunIndex=0;
         for(std::size_t packetIndex=0;packetIndex<packets.size();) {
             const auto& batch=*packets[packetIndex];
             if(samplingDepth && packetIndex>fogPlan.last) {
                 endPass();SetFogDepthReadable(false);samplingDepth=false;
+            }
+            if(layerRunIndex<layerRuns.size() && layerRuns[layerRunIndex].last<=packetIndex)++layerRunIndex;
+            if(layerRunIndex<layerRuns.size() && layerRuns[layerRunIndex].first==packetIndex) {
+                const auto& run=layerRuns[layerRunIndex++];
+                if(recordParticleRun(run)) {
+                    packetIndex=run.last;
+                    continue;
+                }
+                // The layer is unavailable: draw this run at full size.
             }
             if(batch.feedbackGroup && feedbackGroup!=batch.feedbackGroup) {
                 endPass();CopyFeedback(id);feedbackGroup=batch.feedbackGroup;
@@ -12565,7 +13176,9 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
             }
             if(!passActive)resume();
             const auto first=packetIndex++;
-            while(packetIndex<packets.size() && !boundary(packetIndex))++packetIndex;
+            while(packetIndex<packets.size() && !boundary(packetIndex) &&
+                  !(layerRunIndex<layerRuns.size() && layerRuns[layerRunIndex].first==packetIndex))
+                ++packetIndex;
             recordSegment(first,packetIndex);
         }
         endPass();
