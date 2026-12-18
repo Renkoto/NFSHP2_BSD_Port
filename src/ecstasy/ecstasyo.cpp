@@ -322,6 +322,8 @@ struct EcstasyOpenGLDevice::Storage {
     // small target, whose fixed layer cost is far lower than the scene's.
     bool diagTiny{}; // HP2_GL_DIAG=tiny: scene draws clipped to 32x32 px (removes fill, keeps vertex work)
     bool diagTinySolid{}; // HP2_GL_DIAG=tiny-solid: only solid draws clipped, so world/HUD stay visible
+    unsigned mirrorEvery{1}; // HP2_GL_MIRROR_EVERY=N: redraw the rear-view target every Nth frame
+    unsigned envEvery{1}; // HP2_GL_ENV_EVERY=N: redraw environment targets 8..14 every Nth frame
     bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
@@ -2453,6 +2455,8 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.diagTiny=std::strstr(diag,"tiny")!=nullptr;
         s.diagTinySolid=std::strstr(diag,"tiny-solid")!=nullptr;
     }
+    if(const char* every=std::getenv("HP2_GL_MIRROR_EVERY"))s.mirrorEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
+    if(const char* every=std::getenv("HP2_GL_ENV_EVERY"))s.envEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
     if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
@@ -3123,6 +3127,16 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             continue;
         }
         if(!draw.target)continue;
+        // Optional throttle for the small offscreen targets: a skipped frame
+        // keeps the previous image (no clear, no draws) as long as the target
+        // already holds one.
+        if(draw.target->id>=7 && draw.target->id<=14) {
+            const unsigned every=draw.target->id==7 ? s.mirrorEvery:s.envEvery;
+            if(every>1 && (s.frameNumber%every)!=0) {
+                const auto found=s.targets.find(draw.target->id);
+                if(found!=s.targets.end() && found->second.complete && found->second.initialized)continue;
+            }
+        }
 
         unsigned int fbo{};std::uint32_t targetWidth{},targetHeight{};
         BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
