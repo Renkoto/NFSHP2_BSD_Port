@@ -321,6 +321,7 @@ struct EcstasyOpenGLDevice::Storage {
     // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
     // small target, whose fixed layer cost is far lower than the scene's.
     bool diagTiny{}; // HP2_GL_DIAG=tiny: scene draws clipped to 32x32 px (removes fill, keeps vertex work)
+    bool diagTinySolid{}; // HP2_GL_DIAG=tiny-solid: only solid draws clipped, so world/HUD stay visible
     bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
@@ -2447,7 +2448,11 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
-    if(const char* diag=std::getenv("HP2_GL_DIAG")){s.diagWhite=std::strstr(diag,"white")!=nullptr;s.diagTiny=std::strstr(diag,"tiny")!=nullptr;}
+    if(const char* diag=std::getenv("HP2_GL_DIAG")){
+        s.diagWhite=std::strstr(diag,"white")!=nullptr;
+        s.diagTiny=std::strstr(diag,"tiny")!=nullptr;
+        s.diagTinySolid=std::strstr(diag,"tiny-solid")!=nullptr;
+    }
     if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
@@ -2809,7 +2814,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             bounds[3]=std::max(bounds[3],static_cast<int>(scissorRect[1]+scissorRect[3]));
         } else {
             ApplyCachedViewport(s,vx,vy,vw,vh);
-            if(s.diagTiny && draw.target->id<=6) {
+            if(s.diagTiny && draw.target->id<=6 &&
+               (!s.diagTinySolid || draw.kind==EcstasyDrawKind::SolidStrip)) {
                 const int tiny[4]={0,0,32,32};
                 ApplyCachedScissor(s,tiny);
             } else ApplyCachedScissor(s,scissorRect.data());
