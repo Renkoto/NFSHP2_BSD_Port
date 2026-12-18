@@ -320,13 +320,6 @@ struct EcstasyOpenGLDevice::Storage {
     double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
     // small target, whose fixed layer cost is far lower than the scene's.
-    bool diagTiny{}; // HP2_GL_DIAG=tiny: scene draws clipped to 32x32 px (removes fill, keeps vertex work)
-    bool diagTinySolid{}; // HP2_GL_DIAG=tiny-solid: only solid draws clipped, so world/HUD stay visible
-    unsigned mirrorEvery{1}; // HP2_GL_MIRROR_EVERY=N: redraw the rear-view target every Nth frame
-    unsigned envEvery{1}; // HP2_GL_ENV_EVERY=N: redraw environment targets 8..14 every Nth frame
-    bool diagOrder{}; // HP2_GL_DIAG=order: print the target run sequence of one frame per window
-    std::vector<std::pair<int,int>> orderRuns;
-    bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
     double particleMirrorMinArea{8.0};     // HP2_GL_PARTICLE_MIRROR_MIN_AREA
@@ -1390,8 +1383,6 @@ bool BindDrawImage(Storage& s,const EcstasyDrawCommand& draw,bool clamp,bool& te
             s.previousNeeded=true;
         }
         textured=true;
-    } else if(s.diagWhite && draw.texture) {
-        textured=true;
     } else if(draw.texture) {
         auto& resolved=ResolveTexture(s,*draw.texture,!(clamp && RepeatsNonPowerOfTwo(*draw.texture)));
         texture=resolved.id;
@@ -2452,14 +2443,6 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
-    if(const char* diag=std::getenv("HP2_GL_DIAG")){
-        s.diagWhite=std::strstr(diag,"white")!=nullptr;
-        s.diagTiny=std::strstr(diag,"tiny")!=nullptr;
-        s.diagTinySolid=std::strstr(diag,"tiny-solid")!=nullptr;
-        s.diagOrder=std::strstr(diag,"order")!=nullptr;
-    }
-    if(const char* every=std::getenv("HP2_GL_MIRROR_EVERY"))s.mirrorEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
-    if(const char* every=std::getenv("HP2_GL_ENV_EVERY"))s.envEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
     if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
@@ -2673,7 +2656,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             }
         }
     }
-    s.orderRuns.clear();
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
     s.particle.depthDirty[0]=s.particle.depthDirty[1]=true;
     s.particle.active=false;
@@ -2822,11 +2804,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             bounds[3]=std::max(bounds[3],static_cast<int>(scissorRect[1]+scissorRect[3]));
         } else {
             ApplyCachedViewport(s,vx,vy,vw,vh);
-            if(s.diagTiny && draw.target->id<=6 &&
-               (!s.diagTinySolid || draw.kind==EcstasyDrawKind::SolidStrip)) {
-                const int tiny[4]={0,0,32,32};
-                ApplyCachedScissor(s,tiny);
-            } else ApplyCachedScissor(s,scissorRect.data());
+            ApplyCachedScissor(s,scissorRect.data());
         }
 
         const auto blend=DecodeBlend(prep.blend);
@@ -3131,26 +3109,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             continue;
         }
         if(!draw.target)continue;
-        // Optional throttle for the small offscreen targets: a skipped frame
-        // keeps the previous image (no clear, no draws) as long as the target
-        // already holds one.
-        if(draw.target->id>=7 && draw.target->id<=14) {
-            const unsigned every=draw.target->id==7 ? s.mirrorEvery:s.envEvery;
-            if(every>1 && (s.frameNumber%every)!=0) {
-                const auto found=s.targets.find(draw.target->id);
-                if(found!=s.targets.end() && found->second.complete && found->second.initialized)continue;
-            }
-        }
 
         unsigned int fbo{};std::uint32_t targetWidth{},targetHeight{};
         BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
         if(!fbo || !targetWidth || !targetHeight)continue;
 
-        if(s.diagOrder) {
-            const int group=draw.target->id>=7 ? draw.target->id:0;
-            if(!s.orderRuns.empty() && s.orderRuns.back().first==group)++s.orderRuns.back().second;
-            else s.orderRuns.emplace_back(group,1);
-        }
         PendingDraw entry;
         entry.draw=&draw;
         entry.fbo=fbo;
@@ -3281,12 +3244,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
-            if(s.diagOrder) {
-                std::fprintf(stderr,"[OpenGL] order runs=%zu:",s.orderRuns.size());
-                for(std::size_t i=0;i<s.orderRuns.size() && i<120;++i)
-                    std::fprintf(stderr," %dx%d",s.orderRuns[i].first,s.orderRuns[i].second);
-                std::fprintf(stderr,"\n");
-            }
             std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f tris/frame=%.0f\n",s.mergeDraws ? "on":"off",
                 static_cast<double>(window.total.mergedDraws)/frames,static_cast<double>(window.total.triangles)/frames);
             if(s.particleHalf) {
