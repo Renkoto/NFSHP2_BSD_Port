@@ -2696,7 +2696,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             ++usage.draws;
             if(std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
                 ++usage.frames;
-                const int w=static_cast<int>(draw.target->width),h=static_cast<int>(draw.target->height);
+                int w=static_cast<int>(draw.target->width),h=static_cast<int>(draw.target->height);
+                // Report the physical raster (target 7 grows with the output).
+                if(const auto found=s.targets.find(draw.target->id);found!=s.targets.end() && found->second.width) {
+                    w=static_cast<int>(found->second.width);h=static_cast<int>(found->second.height);
+                }
                 if((usage.width!=w || usage.height!=h) && usage.width)++usage.sizeChanges;
                 usage.width=w;usage.height=h;
             }
