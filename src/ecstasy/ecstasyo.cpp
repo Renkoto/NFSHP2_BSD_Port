@@ -257,16 +257,21 @@ struct GlScene {
 // (HP2_GL_PARTICLE_SCALE=0.5). The layer holds premultiplied colour and
 // coverage, so it composes over the scene with one (ONE, 1-SRC_ALPHA) blend.
 struct GlParticleLayer {
-    unsigned int fbo{},colorTexture{},depthRenderbuffer{}; // half-resolution target
+    // Half-resolution target; one framebuffer/depth per source (0 scene, 1 rear-view
+    // target 7) sharing a single colour texture.
+    unsigned int fbo[2]{},colorTexture{},depthRenderbuffer[2]{};
     unsigned int fullDepthTexture{},fullDepthFbo{};        // resolved copy of the scene depth
     unsigned int depthProgram{},compositeProgram{},emptyVao{};
     int depthSampler{-1},layerSampler{-1},inverseSize{-1},uvMax{-1},depthStep{-1};
     std::uint32_t width{},height{};
     bool programsTried{},failed{};
     bool active{};        // a run is being drawn into the layer
-    bool depthDirty{true};// scene depth changed since the layer depth was built
+    bool depthDirty[2]{true,true};// source depth changed since the layer depth was built
+    int source{};         // source of the active run
+    unsigned int srcFbo{};// framebuffer the active run composites onto
+    std::uint32_t srcWidth{},srcHeight{};
     int divisor{2};       // 2: half resolution, 4: quarter (sub-rectangle of the same texture)
-    int depthDivisor{};   // divisor the layer depth was last built for
+    int depthDivisor[2]{};// divisor the layer depth was last built for
     int bounds[4]{};      // union of the run's scissors (x0,y0,x1,y1), full resolution
 };
 
@@ -313,6 +318,11 @@ struct EcstasyOpenGLDevice::Storage {
     bool particleHalf{true}; // large particle runs at reduced resolution; HP2_GL_PARTICLE_SCALE=0 disables
     double particleMinArea{3.0}; // screens of particles that justify a layer run
     double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
+    // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
+    // small target, whose fixed layer cost is far lower than the scene's.
+    bool particleMirror{true};
+    double particleMirrorMinArea{8.0};     // HP2_GL_PARTICLE_MIRROR_MIN_AREA
+    double particleMirrorQuarterArea{60.0};// HP2_GL_PARTICLE_MIRROR_QUARTER_AREA (0 = off)
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
@@ -1131,13 +1141,16 @@ void DestroyParticleLayerTargets(Storage& s)
 {
     GLProcs& gl=s.gl;
     auto& layer=s.particle;
-    if(layer.fbo)gl.DeleteFramebuffers(1,&layer.fbo);
+    for(int i=0;i<2;++i) {
+        if(layer.fbo[i])gl.DeleteFramebuffers(1,&layer.fbo[i]);
+        if(layer.depthRenderbuffer[i])gl.DeleteRenderbuffers(1,&layer.depthRenderbuffer[i]);
+        layer.fbo[i]=layer.depthRenderbuffer[i]=0;layer.depthDirty[i]=true;
+    }
     if(layer.colorTexture)gl.DeleteTextures(1,&layer.colorTexture);
-    if(layer.depthRenderbuffer)gl.DeleteRenderbuffers(1,&layer.depthRenderbuffer);
     if(layer.fullDepthFbo)gl.DeleteFramebuffers(1,&layer.fullDepthFbo);
     if(layer.fullDepthTexture)gl.DeleteTextures(1,&layer.fullDepthTexture);
-    layer.fbo=layer.colorTexture=layer.depthRenderbuffer=layer.fullDepthFbo=layer.fullDepthTexture=0;
-    layer.width=layer.height=0;layer.active=false;layer.depthDirty=true;
+    layer.colorTexture=layer.fullDepthFbo=layer.fullDepthTexture=0;
+    layer.width=layer.height=0;layer.active=false;
 }
 
 void DestroyScene(Storage& s)
@@ -1871,7 +1884,7 @@ bool EnsureParticleLayer(Storage& s)
     if(layer.failed || !s.scene.complete)return false;
     if((s.width&1u) || (s.height&1u))return false; // half-pixel mapping needs even sizes
     if(!BuildParticleLayerPrograms(s))return false;
-    if(layer.fbo && layer.width==s.width/2 && layer.height==s.height/2)return true;
+    if(layer.fbo[0] && layer.width==s.width/2 && layer.height==s.height/2)return true;
     GLProcs& gl=s.gl;
     // Resizing happens through DestroyScene; a mismatch here only means the
     // layer was never built.
@@ -1888,15 +1901,19 @@ bool EnsureParticleLayer(Storage& s)
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    gl.GenRenderbuffers(1,&layer.depthRenderbuffer);
-    gl.BindRenderbuffer(GL_RENDERBUFFER,layer.depthRenderbuffer);
-    gl.RenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT32F,static_cast<int>(layer.width),
-        static_cast<int>(layer.height));
-    gl.GenFramebuffers(1,&layer.fbo);
-    gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo);
-    gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,layer.colorTexture,0);
-    gl.FramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,layer.depthRenderbuffer);
-    bool ok=gl.CheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    bool ok=true;
+    for(int i=0;i<2;++i) {
+        gl.GenRenderbuffers(1,&layer.depthRenderbuffer[i]);
+        gl.BindRenderbuffer(GL_RENDERBUFFER,layer.depthRenderbuffer[i]);
+        gl.RenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT32F,static_cast<int>(layer.width),
+            static_cast<int>(layer.height));
+        gl.GenFramebuffers(1,&layer.fbo[i]);
+        gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo[i]);
+        gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,layer.colorTexture,0);
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,layer.depthRenderbuffer[i]);
+        ok=ok && gl.CheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+        layer.depthDirty[i]=true;
+    }
 
     gl.ActiveTexture(GL_TEXTURE6);
     gl.GenTextures(1,&layer.fullDepthTexture);
@@ -1937,21 +1954,22 @@ void GpuMarkCategory(Storage& s,unsigned category);
 
 // Starts a layer run: refreshes the half-resolution depth if the scene depth
 // changed, then clears the layer. Returns false if the layer cannot be used.
-bool BeginParticleRun(Storage& s,int divisor)
+bool BeginParticleRun(Storage& s,int divisor,int source,unsigned int sourceFbo,std::uint32_t sourceWidth,std::uint32_t sourceHeight)
 {
     if(!EnsureParticleLayer(s))return false;
     GLProcs& gl=s.gl;
     auto& layer=s.particle;
     if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleSetup);
     layer.divisor=divisor;
-    if(layer.depthDirty || layer.depthDivisor!=divisor) {
+    layer.source=source;layer.srcFbo=sourceFbo;layer.srcWidth=sourceWidth;layer.srcHeight=sourceHeight;
+    if(layer.depthDirty[source] || layer.depthDivisor[source]!=divisor) {
         gl.Disable(GL_SCISSOR_TEST);
-        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,s.scene.fbo);
+        gl.BindFramebuffer(GL_READ_FRAMEBUFFER,sourceFbo);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,layer.fullDepthFbo);
-        gl.BlitFramebuffer(0,0,static_cast<int>(s.width),static_cast<int>(s.height),
-            0,0,static_cast<int>(s.width),static_cast<int>(s.height),GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-        gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo);
-        gl.Viewport(0,0,static_cast<int>(s.width)/divisor,static_cast<int>(s.height)/divisor);
+        gl.BlitFramebuffer(0,0,static_cast<int>(sourceWidth),static_cast<int>(sourceHeight),
+            0,0,static_cast<int>(sourceWidth),static_cast<int>(sourceHeight),GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo[source]);
+        gl.Viewport(0,0,static_cast<int>(sourceWidth)/divisor,static_cast<int>(sourceHeight)/divisor);
         gl.DepthRange(0.0,1.0);
         gl.Disable(GL_BLEND);
         gl.Enable(GL_DEPTH_TEST);
@@ -1968,17 +1986,17 @@ bool BeginParticleRun(Storage& s,int divisor)
         gl.ColorMask(1,1,1,1);
         gl.DepthFunc(GL_LEQUAL);
         gl.ActiveTexture(GL_TEXTURE0);
-        layer.depthDirty=false;
-        layer.depthDivisor=divisor;
+        layer.depthDirty[source]=false;
+        layer.depthDivisor[source]=divisor;
         ++s.profile.particleDepthPasses;
     }
-    gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo);
+    gl.BindFramebuffer(GL_FRAMEBUFFER,layer.fbo[source]);
     gl.Disable(GL_SCISSOR_TEST);
     gl.ColorMask(1,1,1,1);
     gl.ClearColor(0.0f,0.0f,0.0f,0.0f);
     gl.Clear(GL_COLOR_BUFFER_BIT);
     layer.active=true;
-    layer.bounds[0]=static_cast<int>(s.width);layer.bounds[1]=static_cast<int>(s.height);
+    layer.bounds[0]=static_cast<int>(sourceWidth);layer.bounds[1]=static_cast<int>(sourceHeight);
     layer.bounds[2]=layer.bounds[3]=0;
     ++s.profile.particleRuns;
     InvalidateDrawState(s);
@@ -1995,12 +2013,12 @@ void EndParticleRun(Storage& s)
     layer.active=false;
     GLProcs& gl=s.gl;
     const int x0=std::max(layer.bounds[0],0),y0=std::max(layer.bounds[1],0);
-    const int x1=std::min(layer.bounds[2],static_cast<int>(s.width));
-    const int y1=std::min(layer.bounds[3],static_cast<int>(s.height));
+    const int x1=std::min(layer.bounds[2],static_cast<int>(layer.srcWidth));
+    const int y1=std::min(layer.bounds[3],static_cast<int>(layer.srcHeight));
     if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleComposite);
     if(x1>x0 && y1>y0) {
-        gl.BindFramebuffer(GL_FRAMEBUFFER,s.scene.fbo);
-        gl.Viewport(0,0,static_cast<int>(s.width),static_cast<int>(s.height));
+        gl.BindFramebuffer(GL_FRAMEBUFFER,layer.srcFbo);
+        gl.Viewport(0,0,static_cast<int>(layer.srcWidth),static_cast<int>(layer.srcHeight));
         gl.Enable(GL_SCISSOR_TEST);
         gl.Scissor(x0,y0,x1-x0,y1-y0);
         gl.Disable(GL_DEPTH_TEST);
@@ -2013,11 +2031,11 @@ void EndParticleRun(Storage& s)
         gl.BindTexture(GL_TEXTURE_2D,layer.colorTexture);
         BindSamplerUnit(s,5,layer.colorTexture,s.linearSampler);
         gl.UseProgram(layer.compositeProgram);
-        // The layer texture is half size; a quarter run uses its lower-left quarter.
-        const float scale=layer.divisor==4 ? 0.5f:1.0f;
-        gl.Uniform2f(layer.inverseSize,scale/static_cast<float>(s.width),scale/static_cast<float>(s.height));
-        gl.Uniform2f(layer.uvMax,(static_cast<float>(s.width/layer.divisor)-0.5f)/static_cast<float>(layer.width),
-            (static_cast<float>(s.height/layer.divisor)-0.5f)/static_cast<float>(layer.height));
+        // A run occupies the lower-left (source size / divisor) corner of the layer texture.
+        const float div=static_cast<float>(layer.divisor);
+        gl.Uniform2f(layer.inverseSize,1.0f/(div*static_cast<float>(layer.width)),1.0f/(div*static_cast<float>(layer.height)));
+        gl.Uniform2f(layer.uvMax,(static_cast<float>(layer.srcWidth/layer.divisor)-0.5f)/static_cast<float>(layer.width),
+            (static_cast<float>(layer.srcHeight/layer.divisor)-0.5f)/static_cast<float>(layer.height));
         gl.BindVertexArray(layer.emptyVao);
         gl.DrawArrays(GL_TRIANGLES,0,3);
         gl.ActiveTexture(GL_TEXTURE0);
@@ -2422,6 +2440,11 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
+    if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
+    if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
+        s.particleMirrorMinArea=std::max(0.0,std::atof(area));
+    if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_QUARTER_AREA"))
+        s.particleMirrorQuarterArea=std::max(0.0,std::atof(area));
 
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
     if(const char* skip=std::getenv("HP2_GL_SKIP")) {
@@ -2630,7 +2653,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         }
     }
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
-    s.particle.depthDirty=true;
+    s.particle.depthDirty[0]=s.particle.depthDirty[1]=true;
     s.particle.active=false;
     InvalidateDrawState(s);
 
@@ -2692,15 +2715,27 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 } else {
                     ClearTarget(s,entry.fbo);target.initialized=true;
                 }
+                if(draw.target->id==7)s.particle.depthDirty[1]=true;
             }
             InvalidateDrawState(s);
         }
         bool half=entry.div!=0;
-        if(half && !s.particle.active)half=BeginParticleRun(s,entry.div);
+        if(half && s.particle.active && s.particle.srcFbo!=entry.fbo)EndParticleRun(s);
+        if(half && !s.particle.active) {
+            const bool mirror=draw.target->id==7;
+            std::uint32_t sw=s.width,sh=s.height;
+            if(mirror) {
+                const auto found=s.targets.find(7);
+                sw=found!=s.targets.end() ? found->second.width:0;
+                sh=found!=s.targets.end() ? found->second.height:0;
+            }
+            half=BeginParticleRun(s,entry.div,mirror ? 1:0,entry.fbo,sw,sh);
+        }
         if(!half && s.particle.active)EndParticleRun(s);
-        // Any other scene draw may write depth; the layer depth is rebuilt lazily.
-        if(!half && s.particleHalf && prep.depthWrite && draw.target->id<7)s.particle.depthDirty=true;
-        ApplyCachedFramebuffer(s,half ? s.particle.fbo:entry.fbo);
+        // Any other draw may write depth; the layer depths are rebuilt lazily.
+        if(!half && s.particleHalf && prep.depthWrite && draw.target->id<=7)
+            s.particle.depthDirty[draw.target->id==7 ? 1:0]=true;
+        ApplyCachedFramebuffer(s,half ? s.particle.fbo[s.particle.source]:entry.fbo);
         ApplyCachedVao(s,s.vao);
 
         const bool clamp=(draw.nativeRenderEggState&EcstasyRenderEggClampTopLeft)!=0 &&
@@ -2871,8 +2906,13 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const auto skipReason=[&](const PendingDraw& e) {
             const auto& d=*e.draw;const auto& p=e.prep;
             if(d.kind!=EcstasyDrawKind::ParticleGroup)return -1;
-            if(e.lineTopology || d.sampledTarget || !d.target || d.target->id>=7 ||
-               e.fbo!=s.scene.fbo || !s.scene.complete)return 1; // other target
+            if(e.lineTopology || d.sampledTarget || !d.target)return 1; // other target
+            if(d.target->id==7) {
+                const auto found=s.targets.find(7);
+                if(!s.particleMirror || found==s.targets.end() || !found->second.complete ||
+                   found->second.fbo!=e.fbo || found->second.width>s.width || found->second.height>s.height)
+                    return 1;
+            } else if(d.target->id>=7 || e.fbo!=s.scene.fbo || !s.scene.complete)return 1;
             if(p.depthWrite)return 2;
             if(p.textureFunction>=4)return 3;
             const auto b=DecodeBlend(p.blend);
@@ -2901,15 +2941,23 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             for(std::size_t i=0;i<pending.size();) {
                 if(!eligible(pending[i])) {++i;continue;}
                 std::size_t j=i;double area=0.0;
-                for(;j<pending.size() && eligible(pending[j]);++j) {
+                // A run stays on one framebuffer (scene or rear-view target).
+                for(;j<pending.size() && eligible(pending[j]) && pending[j].fbo==pending[i].fbo;++j) {
                     unsigned quads=0;
                     area+=ParticleQuadScreens(pending[j].prep.vertices,quads);
                 }
-                if(area>=s.particleMinArea) {
+                const bool mirror=pending[i].draw->target->id==7;
+                std::uint32_t runWidth=s.width,runHeight=s.height;
+                if(mirror) {
+                    runWidth=s.targets[7].width;runHeight=s.targets[7].height;
+                }
+                const double minArea=mirror ? s.particleMirrorMinArea:s.particleMinArea;
+                const double quarterArea=mirror ? s.particleMirrorQuarterArea:s.particleQuarterArea;
+                if(area>=minArea && !(runWidth&1u) && !(runHeight&1u)) {
                     // Very large runs may drop to quarter resolution when every
-                    // rectangle (and the scene) divides by four.
-                    bool quarter=s.particleQuarterArea>0.0 && area>=s.particleQuarterArea &&
-                        s.width%4==0 && s.height%4==0;
+                    // rectangle (and the target) divides by four.
+                    bool quarter=quarterArea>0.0 && area>=quarterArea &&
+                        runWidth%4==0 && runHeight%4==0;
                     for(std::size_t k=i;quarter && k<j;++k)
                         for(int c=0;c<4;++c)
                             if((static_cast<int>(pending[k].prep.viewport[c])&3) ||
