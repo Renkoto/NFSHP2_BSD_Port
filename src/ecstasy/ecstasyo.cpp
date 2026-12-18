@@ -320,6 +320,7 @@ struct EcstasyOpenGLDevice::Storage {
     double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
     // small target, whose fixed layer cost is far lower than the scene's.
+    bool diagTiny{}; // HP2_GL_DIAG=tiny: scene draws clipped to 32x32 px (removes fill, keeps vertex work)
     bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
@@ -467,6 +468,7 @@ struct EcstasyOpenGLDevice::Storage {
         // Draws whose blend reads destination alpha.
         unsigned dstAlphaBlends{};
         unsigned particleRuns{},particleHalfDraws{},particleDepthPasses{};
+        unsigned long long triangles{}; // triangles submitted (all targets)
         unsigned mergedDraws{}; // draws folded into the previous one (same GL state)
         double particleHalfArea{},particleQuarterArea{};
         double particleSkipArea[7]{}; // 1 target, 2 depth write, 3 texture fn, 4 blend, 5 rect, 6 small run
@@ -2445,7 +2447,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
-    if(const char* diag=std::getenv("HP2_GL_DIAG"))s.diagWhite=std::strstr(diag,"white")!=nullptr;
+    if(const char* diag=std::getenv("HP2_GL_DIAG")){s.diagWhite=std::strstr(diag,"white")!=nullptr;s.diagTiny=std::strstr(diag,"tiny")!=nullptr;}
     if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
@@ -2807,7 +2809,10 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             bounds[3]=std::max(bounds[3],static_cast<int>(scissorRect[1]+scissorRect[3]));
         } else {
             ApplyCachedViewport(s,vx,vy,vw,vh);
-            ApplyCachedScissor(s,scissorRect.data());
+            if(s.diagTiny && draw.target->id<=6) {
+                const int tiny[4]={0,0,32,32};
+                ApplyCachedScissor(s,tiny);
+            } else ApplyCachedScissor(s,scissorRect.data());
         }
 
         const auto blend=DecodeBlend(prep.blend);
@@ -2905,6 +2910,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(keepOpaqueAlpha)gl.ColorMask(1,1,1,1);
         if(profiling)s.profile.drawCallMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-drawCallStart).count();
+        if(!entry.lineTopology)s.profile.triangles+=entry.indexCount/3;
         ++s.profile.stateCalls;
         ++s.profile.draws;
         ++s.statistics.drawBatches;
@@ -3211,6 +3217,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
         window.total.mergedDraws+=s.profile.mergedDraws;
+        window.total.triangles+=s.profile.triangles;
         for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
             window.total.categoryDraws[i]+=s.profile.categoryDraws[i];
         if((s.frameNumber%180u)==0u) {
@@ -3240,8 +3247,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
-            std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f\n",s.mergeDraws ? "on":"off",
-                static_cast<double>(window.total.mergedDraws)/frames);
+            std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f tris/frame=%.0f\n",s.mergeDraws ? "on":"off",
+                static_cast<double>(window.total.mergedDraws)/frames,static_cast<double>(window.total.triangles)/frames);
             if(s.particleHalf) {
                 const double f=frames;
                 std::fprintf(stderr,"[OpenGL] particles half=%.2f quarter=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
