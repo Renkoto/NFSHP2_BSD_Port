@@ -12289,9 +12289,9 @@ void EcstasyVulkanDevice::Storage::PlanParticleLayers()
         const auto& packets=targetDraws[static_cast<std::size_t>(id)];
         auto& runs=particleRuns[static_cast<std::size_t>(id)];
         const auto inside=[&](const VkDrawBatch& batch) {
-            return batch.viewport.x+batch.viewport.width<=static_cast<float>(sw) &&
-                batch.viewport.y+batch.viewport.height<=static_cast<float>(sh) &&
-                batch.scissor.offset.x+static_cast<std::int32_t>(batch.scissor.extent.width)<=static_cast<std::int32_t>(sw) &&
+            // Only the scissor bounds reach the layer; a translated or
+            // oversized viewport still clips to the same source pixels.
+            return batch.scissor.offset.x+static_cast<std::int32_t>(batch.scissor.extent.width)<=static_cast<std::int32_t>(sw) &&
                 batch.scissor.offset.y+static_cast<std::int32_t>(batch.scissor.extent.height)<=static_cast<std::int32_t>(sh);
         };
         std::size_t index=0;
@@ -12311,11 +12311,7 @@ void EcstasyVulkanDevice::Storage::PlanParticleLayers()
                 x1=std::max(x1,bx1);y1=std::max(y1,by1);
                 ++end;
             }
-            // Fog passes sample or copy the target depth, so a run must not
-            // overlap their packet range.
-            bool eligible=area>=(id==7 ? kParticleMirrorMinArea:kParticleMinArea);
-            if(eligible && id==0 && preparedFrame.fog.present &&
-               index<=preparedFrame.fog.last && end>preparedFrame.fog.first)eligible=false;
+            const bool eligible=area>=(id==7 ? kParticleMirrorMinArea:kParticleMinArea);
             if(eligible && x1>x0 && y1>y0) {
                 ParticleLayerRun run;
                 run.first=index;run.last=end;run.x=x0;run.y=y0;
@@ -13076,11 +13072,19 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
             if(x1<=x0 || y1<=y0 || (x0&1) || (y0&1) || (x1&1) || (y1&1))return false;
             endPass();
             const auto sourceDepth=target.sourceDepth;
-            // Copy the source depth at half size with one direct blit.
-            Barrier(sourceDepth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,
+            // While a fog pass samples the scene depth directly its image sits
+            // in SHADER_READ_ONLY; a copy out and back keeps that state valid.
+            const bool sampling=samplingDepth;
+            const auto sourceLayout=sampling ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            const auto sourceReadAccess=sampling ? VK_ACCESS_SHADER_READ_BIT:
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            const auto sourceReadStages=sampling ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT:
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            // Copy only the run's source depth rectangle at half size.
+            Barrier(sourceDepth,sourceLayout,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                sourceReadAccess,VK_ACCESS_TRANSFER_READ_BIT,sourceReadStages,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
             Barrier(target.depth.image,
                 target.depthInitialized ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
@@ -13092,8 +13096,8 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
             VkImageBlit blit{};
             blit.srcSubresource={VK_IMAGE_ASPECT_DEPTH_BIT,0,0,1};
             blit.dstSubresource=blit.srcSubresource;
-            blit.srcOffsets[1]={static_cast<std::int32_t>(sw),static_cast<std::int32_t>(sh),1};
-            blit.dstOffsets[1]={static_cast<std::int32_t>(target.width),static_cast<std::int32_t>(target.height),1};
+            blit.srcOffsets[0]={x0,y0,0};blit.srcOffsets[1]={x1,y1,1};
+            blit.dstOffsets[0]={x0/2,y0/2,0};blit.dstOffsets[1]={x1/2,y1/2,1};
             vkCmdBlitImage(commands,sourceDepth,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 target.depth.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_NEAREST);
             Barrier(target.depth.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -13102,17 +13106,22 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 VK_IMAGE_ASPECT_DEPTH_BIT);
             target.depthInitialized=true;
-            Barrier(sourceDepth,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|
+            Barrier(sourceDepth,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,sourceLayout,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                sampling ? VK_ACCESS_SHADER_READ_BIT:VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|
-                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,sampling ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT:
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_IMAGE_ASPECT_DEPTH_BIT);
             // Draw the run's particles at half resolution into the layer.
+            // Clear and composite only the run's bounds.
+            const VkRect2D layerArea{{x0/2,y0/2},
+                {static_cast<std::uint32_t>((x1-x0)/2),static_cast<std::uint32_t>((y1-y0)/2)}};
             VkRenderPassBeginInfo layerBegin{};layerBegin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
             layerBegin.renderPass=particleLayers.layerRenderPass;
             layerBegin.framebuffer=target.layerFramebuffer;
-            layerBegin.renderArea={{0,0},{target.width,target.height}};
+            layerBegin.renderArea=layerArea;
             VkClearValue layerClear{};layerClear.color.float32[0]=layerClear.color.float32[1]=
                 layerClear.color.float32[2]=layerClear.color.float32[3]=0.0f;
             layerBegin.clearValueCount=1;layerBegin.pClearValues=&layerClear;
@@ -13124,7 +13133,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
             VkRenderPassBeginInfo compositeBegin{};compositeBegin.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
             compositeBegin.renderPass=particleLayers.compositeRenderPass;
             compositeBegin.framebuffer=target.compositeFramebuffer;
-            compositeBegin.renderArea={{0,0},{sw,sh}};
+            compositeBegin.renderArea={{x0,y0},{static_cast<std::uint32_t>(x1-x0),static_cast<std::uint32_t>(y1-y0)}};
             vkCmdBeginRenderPass(commands,&compositeBegin,VK_SUBPASS_CONTENTS_INLINE);
             vkCmdBindPipeline(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,particleLayers.compositePipeline);
             vkCmdBindDescriptorSets(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,particleLayers.compositeLayout,
