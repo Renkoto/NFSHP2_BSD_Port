@@ -3167,9 +3167,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     GpuMark(s,"final");
     gl.BindFramebuffer(GL_READ_FRAMEBUFFER,presentSource);
     gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
-    gl.ColorMask(1,1,1,1);
-    gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
-    gl.Clear(GL_COLOR_BUFFER_BIT);
     // Fit the logical canvas into the drawable, centred, like the Vulkan
     // present blit; the scene may be larger or smaller than the window.
     int drawableWidth=w,drawableHeight=h;
@@ -3180,6 +3177,14 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     const int presentWidth=std::min(drawableWidth,static_cast<int>(std::lround(s.logicalWidth*fit)));
     const int presentHeight=std::min(drawableHeight,static_cast<int>(std::lround(s.logicalHeight*fit)));
     const int presentLeft=(drawableWidth-presentWidth)/2,presentTop=(drawableHeight-presentHeight)/2;
+    // The blit overwrites the whole drawable when the image fills it, so the
+    // clear (a full-screen write) is only needed for letterbox borders.
+    gl.ColorMask(1,1,1,1);
+    if(presentWidth<drawableWidth || presentHeight<drawableHeight) {
+        gl.Disable(GL_SCISSOR_TEST);
+        gl.ClearColor(0.0f,0.0f,0.0f,1.0f);
+        gl.Clear(GL_COLOR_BUFFER_BIT);
+    }
     gl.BlitFramebuffer(0,0,w,h,presentLeft,presentTop+presentHeight,presentLeft+presentWidth,presentTop,
         GL_COLOR_BUFFER_BIT,s.sharpScaling || (presentWidth==w && presentHeight==h) ? GL_NEAREST:GL_LINEAR);
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);
