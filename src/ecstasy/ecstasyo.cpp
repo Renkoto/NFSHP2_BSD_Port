@@ -324,6 +324,8 @@ struct EcstasyOpenGLDevice::Storage {
     bool diagTinySolid{}; // HP2_GL_DIAG=tiny-solid: only solid draws clipped, so world/HUD stay visible
     unsigned mirrorEvery{1}; // HP2_GL_MIRROR_EVERY=N: redraw the rear-view target every Nth frame
     unsigned envEvery{1}; // HP2_GL_ENV_EVERY=N: redraw environment targets 8..14 every Nth frame
+    bool diagOrder{}; // HP2_GL_DIAG=order: print the target run sequence of one frame per window
+    std::vector<std::pair<int,int>> orderRuns;
     bool diagWhite{}; // HP2_GL_DIAG=white: scene draws sample a 1x1 texture (isolates texture cost)
     bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
@@ -2454,6 +2456,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.diagWhite=std::strstr(diag,"white")!=nullptr;
         s.diagTiny=std::strstr(diag,"tiny")!=nullptr;
         s.diagTinySolid=std::strstr(diag,"tiny-solid")!=nullptr;
+        s.diagOrder=std::strstr(diag,"order")!=nullptr;
     }
     if(const char* every=std::getenv("HP2_GL_MIRROR_EVERY"))s.mirrorEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
     if(const char* every=std::getenv("HP2_GL_ENV_EVERY"))s.envEvery=static_cast<unsigned>(std::clamp(std::atoi(every),1,8));
@@ -2670,6 +2673,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             }
         }
     }
+    s.orderRuns.clear();
     if(s.scene.complete)ClearTarget(s,s.scene.fbo);
     s.particle.depthDirty[0]=s.particle.depthDirty[1]=true;
     s.particle.active=false;
@@ -3142,6 +3146,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         BindSceneOrTarget(s,draw,fbo,targetWidth,targetHeight);
         if(!fbo || !targetWidth || !targetHeight)continue;
 
+        if(s.diagOrder) {
+            const int group=draw.target->id>=7 ? draw.target->id:0;
+            if(!s.orderRuns.empty() && s.orderRuns.back().first==group)++s.orderRuns.back().second;
+            else s.orderRuns.emplace_back(group,1);
+        }
         PendingDraw entry;
         entry.draw=&draw;
         entry.fbo=fbo;
@@ -3272,6 +3281,12 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
+            if(s.diagOrder) {
+                std::fprintf(stderr,"[OpenGL] order runs=%zu:",s.orderRuns.size());
+                for(std::size_t i=0;i<s.orderRuns.size() && i<120;++i)
+                    std::fprintf(stderr," %dx%d",s.orderRuns[i].first,s.orderRuns[i].second);
+                std::fprintf(stderr,"\n");
+            }
             std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f tris/frame=%.0f\n",s.mergeDraws ? "on":"off",
                 static_cast<double>(window.total.mergedDraws)/frames,static_cast<double>(window.total.triangles)/frames);
             if(s.particleHalf) {
