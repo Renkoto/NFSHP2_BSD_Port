@@ -320,6 +320,7 @@ struct EcstasyOpenGLDevice::Storage {
     double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
     // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
     // small target, whose fixed layer cost is far lower than the scene's.
+    bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
     bool particleMirror{true};
     double particleMirrorMinArea{8.0};     // HP2_GL_PARTICLE_MIRROR_MIN_AREA
     double particleMirrorQuarterArea{60.0};// HP2_GL_PARTICLE_MIRROR_QUARTER_AREA (0 = off)
@@ -465,6 +466,7 @@ struct EcstasyOpenGLDevice::Storage {
         // Draws whose blend reads destination alpha.
         unsigned dstAlphaBlends{};
         unsigned particleRuns{},particleHalfDraws{},particleDepthPasses{};
+        unsigned mergedDraws{}; // draws folded into the previous one (same GL state)
         double particleHalfArea{},particleQuarterArea{};
         double particleSkipArea[7]{}; // 1 target, 2 depth write, 3 texture fn, 4 blend, 5 rect, 6 small run
     };
@@ -2440,6 +2442,7 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.particleMinArea=std::max(0.0,std::atof(area));
     if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
         s.particleQuarterArea=std::max(0.0,std::atof(area));
+    if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
     if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
     if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
         s.particleMirrorMinArea=std::max(0.0,std::atof(area));
@@ -2683,6 +2686,33 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     pending.reserve(kBlockDraws);
     std::size_t pendingVertices=0,pendingIndices=0;
 
+    // Two consecutive opaque/world draws that bind the same image and state
+    // draw identically as one call: the triangles keep their order, and every
+    // input renderPending reads (command fields, prepared raster/blend/shader
+    // state, framebuffer) is compared.
+    const auto canMerge=[](const PendingDraw& a,const PendingDraw& b) {
+        const auto& da=*a.draw;const auto& db=*b.draw;
+        switch(da.kind) {
+            case EcstasyDrawKind::SolidStrip: case EcstasyDrawKind::SolidReflectionStrip:
+            case EcstasyDrawKind::SolidSpecularStrip: case EcstasyDrawKind::WorldStrip:
+            case EcstasyDrawKind::WorldPolygon: break;
+            default: return false;
+        }
+        if(da.kind!=db.kind || a.fbo!=b.fbo || !da.target || !db.target || da.target->id!=db.target->id ||
+           da.sampledTarget || db.sampledTarget || da.texture!=db.texture ||
+           da.nativeRenderEggState!=db.nativeRenderEggState ||
+           da.showcaseEnvironmentBlend!=db.showcaseEnvironmentBlend ||
+           a.lineTopology!=b.lineTopology)return false;
+        const auto& pa=a.prep;const auto& pb=b.prep;
+        return pa.viewport==pb.viewport && pa.scissor==pb.scissor && pa.blend==pb.blend &&
+            pa.blendConstant==pb.blendConstant && pa.depth==pb.depth && pa.depthWrite==pb.depthWrite &&
+            pa.alphaTest==pb.alphaTest && pa.textureFunction==pb.textureFunction &&
+            pa.minification==pb.minification && pa.lodScale==pb.lodScale &&
+            pa.textureQScale==pb.textureQScale && pa.depthRange==pb.depthRange &&
+            pa.screenLinearColor==pb.screenLinearColor && pa.lodK==pb.lodK &&
+            pa.hasGlyphBounds==pb.hasGlyphBounds && pa.glyphBounds==pb.glyphBounds;
+    };
+
     auto renderPending=[&](PendingDraw& entry) {
         const auto& draw=*entry.draw;
         const auto& prep=entry.prep;
@@ -2896,6 +2926,21 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         std::size_t kept=0;
         for(auto& entry:pending) {
             if(!entry.prep.valid)continue;
+            if(s.mergeDraws && kept>0 && canMerge(pending[kept-1],entry)) {
+                // The previous entry is the last one laid out, so the appended
+                // vertices and indices stay contiguous with it.
+                auto& previous=pending[kept-1];
+                const auto base=static_cast<std::uint32_t>(previous.prep.vertices.size());
+                previous.prep.vertices.insert(previous.prep.vertices.end(),
+                    entry.prep.vertices.begin(),entry.prep.vertices.end());
+                previous.prep.indices.reserve(previous.prep.indices.size()+entry.prep.indices.size());
+                for(const auto index:entry.prep.indices)previous.prep.indices.push_back(index+base);
+                previous.indexCount=static_cast<std::uint32_t>(previous.prep.indices.size());
+                pendingVertices+=entry.prep.vertices.size();
+                pendingIndices+=entry.prep.indices.size();
+                ++s.profile.mergedDraws;
+                continue;
+            }
             entry.vertexStart=static_cast<std::uint32_t>(pendingVertices);
             entry.indexStart=static_cast<std::uint32_t>(pendingIndices);
             entry.indexCount=static_cast<std::uint32_t>(entry.prep.indices.size());
@@ -3161,6 +3206,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         for(int i=0;i<7;++i)window.total.particleSkipArea[i]+=s.profile.particleSkipArea[i];
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
+        window.total.mergedDraws+=s.profile.mergedDraws;
         for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
             window.total.categoryDraws[i]+=s.profile.categoryDraws[i];
         if((s.frameNumber%180u)==0u) {
@@ -3190,6 +3236,8 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
+            std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f\n",s.mergeDraws ? "on":"off",
+                static_cast<double>(window.total.mergedDraws)/frames);
             if(s.particleHalf) {
                 const double f=frames;
                 std::fprintf(stderr,"[OpenGL] particles half=%.2f quarter=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
