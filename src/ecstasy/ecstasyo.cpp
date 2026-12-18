@@ -253,9 +253,9 @@ struct GlScene {
     bool complete{};
 };
 
-// Optional half-resolution layer for large translucent particle runs
-// (HP2_GL_PARTICLE_SCALE=0.5). The layer holds premultiplied colour and
-// coverage, so it composes over the scene with one (ONE, 1-SRC_ALPHA) blend.
+// Reduced-resolution layer for large translucent particle runs. The layer
+// holds premultiplied colour and coverage, so it composes over the scene
+// with one (ONE, 1-SRC_ALPHA) blend.
 struct GlParticleLayer {
     // Half-resolution target; one framebuffer/depth per source (0 scene, 1 rear-view
     // target 7) sharing a single colour texture.
@@ -274,6 +274,13 @@ struct GlParticleLayer {
     int depthDivisor[2]{};// divisor the layer depth was last built for
     int bounds[4]{};      // union of the run's scissors (x0,y0,x1,y1), full resolution
 };
+
+// Particle runs whose quad area reaches these thresholds use a reduced
+// resolution layer. Areas are in screens covered by the run.
+constexpr double kParticleMinArea=3.0;
+constexpr double kParticleQuarterArea=120.0;
+constexpr double kParticleMirrorMinArea=8.0;
+constexpr double kParticleMirrorQuarterArea=60.0;
 
 struct GlProgram {
     unsigned int id{};
@@ -315,15 +322,6 @@ struct EcstasyOpenGLDevice::Storage {
     bool timerQuery{}; // GL 3.3 / ARB_timer_query
     int glVersion{};   // major*10+minor
     GlParticleLayer particle;
-    bool particleHalf{true}; // large particle runs at reduced resolution; HP2_GL_PARTICLE_SCALE=0 disables
-    double particleMinArea{3.0}; // screens of particles that justify a layer run
-    double particleQuarterArea{120.0}; // HP2_GL_PARTICLE_QUARTER_AREA: runs this large use quarter resolution (0 = off)
-    // Rear-view target 7 (HP2_GL_PARTICLE_MIRROR=0 disables): areas are in screens of that
-    // small target, whose fixed layer cost is far lower than the scene's.
-    bool mergeDraws{true}; // HP2_GL_MERGE=0: one glDraw per prepared draw, as before
-    bool particleMirror{true};
-    double particleMirrorMinArea{8.0};     // HP2_GL_PARTICLE_MIRROR_MIN_AREA
-    double particleMirrorQuarterArea{60.0};// HP2_GL_PARTICLE_MIRROR_QUARTER_AREA (0 = off)
     bool legacy{}; // HP2_GL_LEGACY: pretend only GL 3.1 core features exist
     // GLSL #version line: 330 core on GL >= 3.3, 140 on GL 3.1/3.2.
     const char* glslVersion{"#version 330 core\n"};
@@ -338,7 +336,6 @@ struct EcstasyOpenGLDevice::Storage {
     GLProcs gl{};
     bool ready{};
     bool debug{};
-    bool sceneProfile{}; // HP2_GL_SCENE_PROFILE=1: per-kind/target GPU draw breakdown
     unsigned skipPasses{}; // HP2_GL_SKIP bitmask, bisecting aid
     unsigned int errorsLogged{};
     std::uint64_t frameNumber{};
@@ -447,15 +444,10 @@ struct EcstasyOpenGLDevice::Storage {
     EcstasyVulkanFrameStatistics statistics{};
     // HP2_GL_DEBUG telemetry. Counts the exact GL work issued by the scene
     // loop so the submit/gather split can be attributed per draw.
-    // kind*16 + target (0 = scene, 7..14 = offscreen target); 191 is the
-    // frame boundary and is never printed.
-    static constexpr unsigned kSceneCategoryCount=200,kSceneCategoryEnd=191,
-        kCategoryParticleSetup=192,kCategoryParticleComposite=193;
     struct GlFrameProfile {
         unsigned draws{}, fboBinds{}, textureBinds{}, samplerBinds{};
         unsigned uniformCalls{}, stateCalls{}, bufferUploads{};
         std::uint64_t uploadBytes{};
-        std::uint64_t categoryDraws[kSceneCategoryCount]{};
         double drawSubmitMs{};
         // Section breakdown of the draw loop (HP2_GL_DEBUG only).
         double textureMs{}, stateMs{}, uploadMs{}, drawCallMs{};
@@ -463,27 +455,16 @@ struct EcstasyOpenGLDevice::Storage {
         // 1.0 means the particles alone cover the whole screen once.
         double particleOverdraw{};
         unsigned particleQuads{};
-        // Draws whose blend reads destination alpha.
-        unsigned dstAlphaBlends{};
         unsigned particleRuns{},particleHalfDraws{},particleDepthPasses{};
         unsigned long long triangles{}; // triangles submitted (all targets)
         unsigned mergedDraws{}; // draws folded into the previous one (same GL state)
-        double particleHalfArea{},particleQuarterArea{};
-        double particleSkipArea[7]{}; // 1 target, 2 depth write, 3 texture fn, 4 blend, 5 rect, 6 small run
     };
     struct GlProfileWindow {
         std::uint64_t frames{};
         GlFrameProfile total{};
     };
     GlFrameProfile profile{};
-    std::map<std::uint32_t,double> particleSkipBlend; // blend word -> overdraw kept at full resolution (window)
     GlProfileWindow profileWindow{};
-    // Offscreen target usage per profile window (index = target id, 7..15).
-    struct TargetUsage {
-        std::uint64_t frames{},draws{};
-        int width{},height{};
-        unsigned sizeChanges{};
-    } targetUsage[16]{};
     // GPU stage timestamps (HP2_GL_DEBUG only): marks[slot][i] is the GPU time
     // at which the stage named labels[slot][i] finished.
     struct GpuMarks {
@@ -497,20 +478,6 @@ struct EcstasyOpenGLDevice::Storage {
         std::uint64_t windowFrames{};
         std::map<std::string,double> window;
     } marks;
-    // GPU timestamps at draw-category changes (HP2_GL_SCENE_PROFILE only).
-    // Consecutive draws of the same kind/target share one mark.
-    struct GpuCategoryMarks {
-        static constexpr unsigned kSlots=3,kMax=8192;
-        unsigned int queries[kSlots][kMax]{};
-        unsigned short categories[kSlots][kMax]{};
-        unsigned count[kSlots]{};
-        std::uint64_t frame[kSlots]{};
-        bool pending[kSlots]{};
-        bool created{};
-        int last[kSlots]{-1,-1,-1};
-        double window[kSceneCategoryCount]{};
-        std::uint64_t windowFrames{};
-    } categoryMarks;
     // GL_TIME_ELAPSED queries, double buffered so reading never stalls.
     unsigned int timerQueries[2]{};
     std::uint64_t timerFrames[2]{};
@@ -1866,7 +1833,7 @@ bool BuildParticleLayerPrograms(Storage& s)
         if(layer.compositeProgram)gl.DeleteProgram(layer.compositeProgram);
         layer.depthProgram=layer.compositeProgram=0;
         layer.failed=true;
-        std::fprintf(stderr,"[OpenGL] half-resolution particles unavailable\n");
+        std::fprintf(stderr,"[OpenGL] reduced-resolution particles unavailable\n");
         return false;
     }
     layer.depthSampler=gl.GetUniformLocation(layer.depthProgram,"u_depth");
@@ -1942,8 +1909,7 @@ bool EnsureParticleLayer(Storage& s)
     gl.BindTexture(GL_TEXTURE_2D,0);
     gl.ActiveTexture(GL_TEXTURE0);
     if(!ok) {
-        std::fprintf(stderr,"[OpenGL] half-resolution particle framebuffer is incomplete; disabled\n");
-        layer.failed=true;
+        std::fprintf(stderr,"[OpenGL] reduced-resolution particle framebuffer is incomplete; disabled\n");
         DestroyParticleLayerTargets(s);
         layer.failed=true;
         InvalidateDrawState(s);
@@ -1953,8 +1919,6 @@ bool EnsureParticleLayer(Storage& s)
     return true;
 }
 
-void GpuMarkCategory(Storage& s,unsigned category);
-
 // Starts a layer run: refreshes the half-resolution depth if the scene depth
 // changed, then clears the layer. Returns false if the layer cannot be used.
 bool BeginParticleRun(Storage& s,int divisor,int source,unsigned int sourceFbo,std::uint32_t sourceWidth,std::uint32_t sourceHeight)
@@ -1962,7 +1926,6 @@ bool BeginParticleRun(Storage& s,int divisor,int source,unsigned int sourceFbo,s
     if(!EnsureParticleLayer(s))return false;
     GLProcs& gl=s.gl;
     auto& layer=s.particle;
-    if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleSetup);
     layer.divisor=divisor;
     layer.source=source;layer.srcFbo=sourceFbo;layer.srcWidth=sourceWidth;layer.srcHeight=sourceHeight;
     if(layer.depthDirty[source] || layer.depthDivisor[source]!=divisor) {
@@ -2003,7 +1966,6 @@ bool BeginParticleRun(Storage& s,int divisor,int source,unsigned int sourceFbo,s
     layer.bounds[2]=layer.bounds[3]=0;
     ++s.profile.particleRuns;
     InvalidateDrawState(s);
-    if(s.sceneProfile)GpuMarkCategory(s,static_cast<unsigned>(EcstasyDrawKind::ParticleGroup)*16u);
     return true;
 }
 
@@ -2018,7 +1980,6 @@ void EndParticleRun(Storage& s)
     const int x0=std::max(layer.bounds[0],0),y0=std::max(layer.bounds[1],0);
     const int x1=std::min(layer.bounds[2],static_cast<int>(layer.srcWidth));
     const int y1=std::min(layer.bounds[3],static_cast<int>(layer.srcHeight));
-    if(s.sceneProfile)GpuMarkCategory(s,Storage::kCategoryParticleComposite);
     if(x1>x0 && y1>y0) {
         gl.BindFramebuffer(GL_FRAMEBUFFER,layer.srcFbo);
         gl.Viewport(0,0,static_cast<int>(layer.srcWidth),static_cast<int>(layer.srcHeight));
@@ -2293,79 +2254,6 @@ void CollectGpuMarks(Storage& s)
     }
 }
 
-const char* SceneCategoryLabel(unsigned category)
-{
-    static char labels[Storage::kSceneCategoryCount][48]{};
-    static bool initialized=false;
-    if(!initialized) {
-        static constexpr const char* kinds[]={"flailer","solid","worldPoly","rtPoly","particle",
-            "mirror","worldStrip","rtStrip","solidRefl","screenFilter","solidSpec","screenPoly"};
-        static constexpr const char* targets[]={"scene","scene","scene","scene","scene","scene","scene",
-            "t7","t8","t9","t10","t11","t12","t13","t14"};
-        for(unsigned kind=0;kind<12;++kind)
-            for(unsigned target=0;target<15;++target)
-                std::snprintf(labels[kind*16+target],sizeof(labels[0]),"%s@%s",kinds[kind],targets[target]);
-        std::snprintf(labels[Storage::kSceneCategoryEnd],sizeof(labels[0]),"frame");
-        std::snprintf(labels[Storage::kCategoryParticleSetup],sizeof(labels[0]),"particleSetup");
-        std::snprintf(labels[Storage::kCategoryParticleComposite],sizeof(labels[0]),"particleComposite");
-        initialized=true;
-    }
-    return category<Storage::kSceneCategoryCount ? labels[category]:"?";
-}
-
-unsigned SceneCategory(const EcstasyDrawCommand& draw)
-{
-    unsigned kind=static_cast<unsigned>(draw.kind);
-    if(kind>=12)kind=11;
-    unsigned target=0;
-    if(draw.target && draw.target->id>=7 && draw.target->id<=14)
-        target=static_cast<unsigned>(draw.target->id);
-    return kind*16+target;
-}
-
-// Records a GPU timestamp whenever the draw category changes. Intervals are
-// attributed to the category of the preceding mark, so a category that is
-// interleaved with others still accumulates all of its GPU time.
-void GpuMarkCategory(Storage& s,unsigned category)
-{
-    if(!s.sceneProfile || !s.debug || !s.timerQuery || !s.gl.QueryCounter)return;
-    auto& m=s.categoryMarks;
-    const unsigned slot=static_cast<unsigned>(s.frameNumber%Storage::GpuCategoryMarks::kSlots);
-    if(!m.created) {
-        for(auto& row:m.queries)s.gl.GenQueries(Storage::GpuCategoryMarks::kMax,row);
-        m.created=true;
-    }
-    if(m.frame[slot]!=s.frameNumber) {m.count[slot]=0;m.last[slot]=-1;m.frame[slot]=s.frameNumber;}
-    if(m.last[slot]==static_cast<int>(category))return;
-    if(m.count[slot]>=Storage::GpuCategoryMarks::kMax)return;
-    s.gl.QueryCounter(m.queries[slot][m.count[slot]],0x8E28); // GL_TIMESTAMP
-    m.categories[slot][m.count[slot]++]=static_cast<unsigned short>(category);
-    m.last[slot]=static_cast<int>(category);
-    m.pending[slot]=true;
-}
-
-// Folds finished category timestamps into the profile window without stalling.
-void CollectGpuCategoryMarks(Storage& s)
-{
-    if(!s.sceneProfile || !s.categoryMarks.created)return;
-    auto& m=s.categoryMarks;
-    for(unsigned slot=0;slot<Storage::GpuCategoryMarks::kSlots;++slot) {
-        if(!m.pending[slot] || m.frame[slot]==s.frameNumber || !m.count[slot])continue;
-        int available=0;
-        s.gl.GetQueryObjectiv(m.queries[slot][m.count[slot]-1],GL_QUERY_RESULT_AVAILABLE,&available);
-        if(!available)continue;
-        unsigned long long previous=0;
-        for(unsigned i=0;i<m.count[slot];++i) {
-            unsigned long long now=0;
-            s.gl.GetQueryObjectui64v(m.queries[slot][i],GL_QUERY_RESULT,&now);
-            if(i)m.window[m.categories[slot][i-1]]+=static_cast<double>(now-previous)*1.0e-6;
-            previous=now;
-        }
-        ++m.windowFrames;
-        m.pending[slot]=false;
-    }
-}
-
 // Collects the oldest finished GL_TIME_ELAPSED result without stalling.
 void CollectGpuTime(Storage& s)
 {
@@ -2435,21 +2323,6 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
         s.samplerObjects=s.glVersion>=33 && gl.GenSamplers && gl.BindSampler && gl.SamplerParameteri && !s.legacy;
         s.timerQuery=s.glVersion>=33 && gl.GetQueryObjectui64v && !s.legacy;
     }
-    // On by default: large translucent particle runs are drawn at half (or,
-    // when very large, quarter) resolution. HP2_GL_PARTICLE_SCALE=0 turns it off.
-    if(const char* scale=std::getenv("HP2_GL_PARTICLE_SCALE"))
-        s.particleHalf=std::atof(scale)>0.0 && std::atof(scale)<=0.5;
-    if(const char* area=std::getenv("HP2_GL_PARTICLE_MIN_AREA"))
-        s.particleMinArea=std::max(0.0,std::atof(area));
-    if(const char* area=std::getenv("HP2_GL_PARTICLE_QUARTER_AREA"))
-        s.particleQuarterArea=std::max(0.0,std::atof(area));
-    if(const char* merge=std::getenv("HP2_GL_MERGE"))s.mergeDraws=std::atoi(merge)!=0;
-    if(const char* mirror=std::getenv("HP2_GL_PARTICLE_MIRROR"))s.particleMirror=std::atoi(mirror)!=0;
-    if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_MIN_AREA"))
-        s.particleMirrorMinArea=std::max(0.0,std::atof(area));
-    if(const char* area=std::getenv("HP2_GL_PARTICLE_MIRROR_QUARTER_AREA"))
-        s.particleMirrorQuarterArea=std::max(0.0,std::atof(area));
-
     // HP2_GL_SKIP=fog,focus,dof,bw,filter drops those post passes to bisect artefacts.
     if(const char* skip=std::getenv("HP2_GL_SKIP")) {
         static constexpr const char* names[]={"fog","focus","dof","bw","filter"};
@@ -2458,8 +2331,6 @@ EcstasyOpenGLDevice::EcstasyOpenGLDevice(const EcstasyOpenGLOptions& options)
     }
     const char* debug=std::getenv("HP2_GL_DEBUG");
     s.debug=debug && *debug && *debug!='0';
-    const char* sceneProfile=std::getenv("HP2_GL_SCENE_PROFILE");
-    s.sceneProfile=sceneProfile && *sceneProfile && *sceneProfile!='0';
     if(s.debug && gl.DebugMessageCallback) {
         gl.Enable(kDebugOutput);
         gl.Enable(kDebugOutputSynchronous);
@@ -2583,7 +2454,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
     if(s.zeroToOne)gl.ClipControl(0x8CA1,0x935F);
     CollectGpuTime(s);
     CollectGpuMarks(s);
-    CollectGpuCategoryMarks(s);
     GpuMark(s,"start");
     CollectDepthReadbacks(s);
     {
@@ -2718,24 +2588,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         const auto& draw=*entry.draw;
         const auto& prep=entry.prep;
 
-        const unsigned category=SceneCategory(draw);
-        ++s.profile.categoryDraws[category];
-        if(s.sceneProfile)GpuMarkCategory(s,category);
-
-        if(draw.target->id>=7 && draw.target->id<16) {
-            auto& usage=s.targetUsage[draw.target->id];
-            ++usage.draws;
-            if(std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
-                ++usage.frames;
-                int w=static_cast<int>(draw.target->width),h=static_cast<int>(draw.target->height);
-                // Report the physical raster (target 7 grows with the output).
-                if(const auto found=s.targets.find(draw.target->id);found!=s.targets.end() && found->second.width) {
-                    w=static_cast<int>(found->second.width);h=static_cast<int>(found->second.height);
-                }
-                if((usage.width!=w || usage.height!=h) && usage.width)++usage.sizeChanges;
-                usage.width=w;usage.height=h;
-            }
-        }
         if(draw.target->id>=7 &&
            std::find(clearedTargets.begin(),clearedTargets.end(),draw.target->id)==clearedTargets.end()) {
             clearedTargets.push_back(draw.target->id);
@@ -2768,7 +2620,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         }
         if(!half && s.particle.active)EndParticleRun(s);
         // Any other draw may write depth; the layer depths are rebuilt lazily.
-        if(!half && s.particleHalf && prep.depthWrite && draw.target->id<=7)
+        if(!half && prep.depthWrite && draw.target->id<=7)
             s.particle.depthDirty[draw.target->id==7 ? 1:0]=true;
         ApplyCachedFramebuffer(s,half ? s.particle.fbo[s.particle.source]:entry.fbo);
         ApplyCachedVao(s,s.vao);
@@ -2808,10 +2660,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         }
 
         const auto blend=DecodeBlend(prep.blend);
-        if(profiling && blend.enable &&
-           (blend.source==GL_DST_ALPHA || blend.source==GL_ONE_MINUS_DST_ALPHA ||
-            blend.destination==GL_DST_ALPHA || blend.destination==GL_ONE_MINUS_DST_ALPHA))
-            ++s.profile.dstAlphaBlends;
         if(half) {
             // Premultiplied accumulation: colour like the authored blend, alpha
             // as coverage (over: a+(1-As)*a, additive: unchanged).
@@ -2928,7 +2776,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         std::size_t kept=0;
         for(auto& entry:pending) {
             if(!entry.prep.valid)continue;
-            if(s.mergeDraws && kept>0 && canMerge(pending[kept-1],entry)) {
+            if(kept>0 && canMerge(pending[kept-1],entry)) {
                 // The previous entry is the last one laid out, so the appended
                 // vertices and indices stay contiguous with it.
                 auto& previous=pending[kept-1];
@@ -2953,14 +2801,14 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             ++kept;
         }
         pending.resize(kept);
-        // Why a particle draw cannot use the half-resolution layer (0 = it can).
+        // Why a particle draw cannot use the reduced-resolution layer (0 = it can).
         const auto skipReason=[&](const PendingDraw& e) {
             const auto& d=*e.draw;const auto& p=e.prep;
             if(d.kind!=EcstasyDrawKind::ParticleGroup)return -1;
             if(e.lineTopology || d.sampledTarget || !d.target)return 1; // other target
             if(d.target->id==7) {
                 const auto found=s.targets.find(7);
-                if(!s.particleMirror || found==s.targets.end() || !found->second.complete ||
+                if(found==s.targets.end() || !found->second.complete ||
                    found->second.fbo!=e.fbo || found->second.width>s.width || found->second.height>s.height)
                     return 1;
             } else if(d.target->id>=7 || e.fbo!=s.scene.fbo || !s.scene.complete)return 1;
@@ -2973,19 +2821,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 if((static_cast<int>(p.viewport[i])&1) || (static_cast<int>(p.scissor[i])&1))return 5;
             return p.scissor[2]>0 && p.scissor[3]>0 ? 0:5;
         };
-        if(s.debug && s.particleHalf) {
-            // Overdraw that stays at full resolution, by reason; the blend
-            // words of reason 4 are what a wider layer would have to handle.
-            for(const auto& e:pending) {
-                const int reason=skipReason(e);
-                if(reason<=0)continue;
-                unsigned quads=0;
-                const double area=ParticleQuadScreens(e.prep.vertices,quads);
-                s.profile.particleSkipArea[reason]+=area;
-                if(reason==4)s.particleSkipBlend[e.prep.blend]+=area;
-            }
-        }
-        if(s.particleHalf && !s.particle.failed) {
+        if(!s.particle.failed) {
             // A run is a stretch of consecutive eligible particle draws; it
             // is only worth a layer when its overdraw pays for the composite.
             const auto eligible=[&](const PendingDraw& e) {return skipReason(e)==0;};
@@ -3002,20 +2838,18 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 if(mirror) {
                     runWidth=s.targets[7].width;runHeight=s.targets[7].height;
                 }
-                const double minArea=mirror ? s.particleMirrorMinArea:s.particleMinArea;
-                const double quarterArea=mirror ? s.particleMirrorQuarterArea:s.particleQuarterArea;
+                const double minArea=mirror ? kParticleMirrorMinArea:kParticleMinArea;
+                const double quarterArea=mirror ? kParticleMirrorQuarterArea:kParticleQuarterArea;
                 if(area>=minArea && !(runWidth&1u) && !(runHeight&1u)) {
                     // Very large runs may drop to quarter resolution when every
                     // rectangle (and the target) divides by four.
-                    bool quarter=quarterArea>0.0 && area>=quarterArea &&
-                        runWidth%4==0 && runHeight%4==0;
+                    bool quarter=area>=quarterArea && runWidth%4==0 && runHeight%4==0;
                     for(std::size_t k=i;quarter && k<j;++k)
                         for(int c=0;c<4;++c)
                             if((static_cast<int>(pending[k].prep.viewport[c])&3) ||
                                (static_cast<int>(pending[k].prep.scissor[c])&3))quarter=false;
                     for(std::size_t k=i;k<j;++k)pending[k].div=quarter ? 4:2;
-                    (quarter ? s.profile.particleQuarterArea:s.profile.particleHalfArea)+=area;
-                } else s.profile.particleSkipArea[6]+=area; // run too small for a layer
+                }
                 i=j;
             }
         }
@@ -3060,7 +2894,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         pendingIndices=0;
     };
 
-    if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
     for(const auto& draw:frame.Commands()) {
         if(IsPostProcessKind(draw.kind)) {
             if(s.skipPasses) {
@@ -3074,7 +2907,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
             // The pass reads the scene as it stands, so everything prepared
             // before it must be drawn first.
             flushPending();
-            if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
             GpuMark(s,"draws");
             const char* const passLabel=draw.kind==EcstasyDrawKind::FogPass ? "fog":
                 draw.kind==EcstasyDrawKind::FocusMaskPass ? "focus":
@@ -3123,7 +2955,6 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         if(pending.size()>=kBlockDraws)flushPending();
     }
     flushPending();
-    if(s.sceneProfile)GpuMarkCategory(s,Storage::kSceneCategoryEnd);
     GpuMark(s,"draws");
     CheckError(s,"scene draws");
 
@@ -3206,17 +3037,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
         window.total.drawCallMs+=s.profile.drawCallMs;
         window.total.particleOverdraw+=s.profile.particleOverdraw;
         window.total.particleQuads+=s.profile.particleQuads;
-        window.total.dstAlphaBlends+=s.profile.dstAlphaBlends;
         window.total.particleRuns+=s.profile.particleRuns;
-        window.total.particleHalfArea+=s.profile.particleHalfArea;
-        window.total.particleQuarterArea+=s.profile.particleQuarterArea;
-        for(int i=0;i<7;++i)window.total.particleSkipArea[i]+=s.profile.particleSkipArea[i];
         window.total.particleHalfDraws+=s.profile.particleHalfDraws;
         window.total.particleDepthPasses+=s.profile.particleDepthPasses;
         window.total.mergedDraws+=s.profile.mergedDraws;
         window.total.triangles+=s.profile.triangles;
-        for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
-            window.total.categoryDraws[i]+=s.profile.categoryDraws[i];
         if((s.frameNumber%180u)==0u) {
             const double frames=static_cast<double>(window.frames);
             const double draws=static_cast<double>(window.total.draws);
@@ -3225,7 +3050,7 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 "sampler/frame=%.1f uniform/frame=%.1f state/frame=%.1f uploads/frame=%.1f "
                 "bytes/frame=%.0f drawMs/frame=%.2f perDrawUs=%.2f gatherMs=%.2f submitMs=%.2f "
                 "texMs=%.2f stateMs=%.2f uploadMs=%.2f drawCallMs=%.2f "
-                "particleQuads/frame=%.1f particleOverdraw=%.2f dstAlphaBlends/frame=%.1f "
+                "particleQuads/frame=%.1f particleOverdraw=%.2f "
                 "halfRuns/frame=%.2f halfDraws/frame=%.1f halfDepth/frame=%.2f\n",
                 frames,draws/frames,static_cast<double>(window.total.fboBinds)/frames,
                 static_cast<double>(window.total.textureBinds)/frames,
@@ -3240,63 +3065,11 @@ void EcstasyOpenGLDevice::Render(EcstasyFrame& frame)
                 window.total.textureMs/frames,window.total.stateMs/frames,
                 window.total.uploadMs/frames,window.total.drawCallMs/frames,
                 static_cast<double>(window.total.particleQuads)/frames,window.total.particleOverdraw/frames,
-                static_cast<double>(window.total.dstAlphaBlends)/frames,
                 static_cast<double>(window.total.particleRuns)/frames,
                 static_cast<double>(window.total.particleHalfDraws)/frames,
                 static_cast<double>(window.total.particleDepthPasses)/frames);
-            std::fprintf(stderr,"[OpenGL] merge %s merged/frame=%.1f tris/frame=%.0f\n",s.mergeDraws ? "on":"off",
+            std::fprintf(stderr,"[OpenGL] merged/frame=%.1f tris/frame=%.0f\n",
                 static_cast<double>(window.total.mergedDraws)/frames,static_cast<double>(window.total.triangles)/frames);
-            if(s.particleHalf) {
-                const double f=frames;
-                std::fprintf(stderr,"[OpenGL] particles half=%.2f quarter=%.2f kept(target=%.2f depthWrite=%.2f texFn=%.2f blend=%.2f rect=%.2f smallRun=%.2f)",
-                    window.total.particleHalfArea/f,window.total.particleQuarterArea/f,window.total.particleSkipArea[1]/f,window.total.particleSkipArea[2]/f,
-                    window.total.particleSkipArea[3]/f,window.total.particleSkipArea[4]/f,window.total.particleSkipArea[5]/f,
-                    window.total.particleSkipArea[6]/f);
-                std::vector<std::pair<double,std::uint32_t>> top;
-                for(const auto& [word,area]:s.particleSkipBlend)top.emplace_back(area,word);
-                std::sort(top.rbegin(),top.rend());
-                for(std::size_t i=0;i<top.size() && i<3;++i)
-                    std::fprintf(stderr," blend0x%08x=%.2f",top[i].second,top[i].first/f);
-                std::fprintf(stderr,"\n");
-                s.particleSkipBlend.clear();
-            }
-            {
-                bool any=false;
-                for(unsigned id=7;id<16;++id) {
-                    const auto& u=s.targetUsage[id];
-                    if(!u.frames)continue;
-                    std::fprintf(stderr,any ? " t%u=%dx%d redraw=%.2f draws/redraw=%.1f resize=%u":
-                        "[OpenGL] targets t%u=%dx%d redraw=%.2f draws/redraw=%.1f resize=%u",
-                        id,u.width,u.height,static_cast<double>(u.frames)/frames,
-                        static_cast<double>(u.draws)/static_cast<double>(u.frames),u.sizeChanges);
-                    any=true;
-                }
-                if(any)std::fprintf(stderr,"\n");
-                for(auto& u:s.targetUsage)u=Storage::TargetUsage{};
-            }
-            if(s.sceneProfile) {
-                auto& m=s.categoryMarks;
-                const double cf=m.windowFrames ? static_cast<double>(m.windowFrames):frames;
-                std::vector<std::pair<double,unsigned>> top;
-                for(unsigned i=0;i<Storage::kSceneCategoryCount;++i)
-                    if(m.window[i]>0.0)top.emplace_back(m.window[i],i);
-                std::sort(top.rbegin(),top.rend());
-                if(top.empty())std::fprintf(stderr,"[OpenGL] scene unavailable\n");
-                else {
-                    std::fprintf(stderr,"[OpenGL] scene");
-                    double rest=0.0;
-                    for(std::size_t i=0;i<top.size();++i) {
-                        const unsigned category=top[i].second;
-                        if(i<12)std::fprintf(stderr," %s=%.2f/%.0f",SceneCategoryLabel(category),
-                            top[i].first/cf,static_cast<double>(window.total.categoryDraws[category])/frames);
-                        else rest+=top[i].first;
-                    }
-                    if(rest>0.0)std::fprintf(stderr," other=%.2f",rest/cf);
-                    std::fprintf(stderr,"\n");
-                }
-                for(auto& value:m.window)value=0.0;
-                s.categoryMarks.windowFrames=0;
-            }
             if(s.marks.windowFrames) {
                 std::fprintf(stderr,"[OpenGL] gpu stages ms/frame:");
                 for(const auto& [label,total]:s.marks.window)
